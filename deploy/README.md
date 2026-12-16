@@ -1,0 +1,66 @@
+# Luma на отдельном VPS Ubuntu
+
+Схема рассчитана на один экземпляр Node.js, отдельный кластер PostgreSQL и Caddy на той же машине. Команды выполняются на VPS из /opt/luma. Используйте чистый сервер с доступом к консоли хостинга. На общей машине сначала проверьте зависимые сервисы. Не меняйте настройки общего PostgreSQL и существующие правила UFW по этому шаблону.
+
+## Служба и секреты
+
+1. Установите Node.js 22.18+ в /usr/bin/node, PostgreSQL, Caddy, UFW и holst-cli в /usr/local/bin/holst. Разместите исходники в /opt/luma без локальных данных. Выполните `npm ci --omit=dev`. Код должен быть доступен сервису только для чтения.
+2. Создайте системного пользователя и отдельную БД с локальной peer-аутентификацией. Следующие команды предназначены для первого запуска.
+
+```bash
+sudo useradd --system --user-group --home-dir /var/lib/luma --shell /usr/sbin/nologin luma
+sudo -u postgres createuser --no-superuser --no-createdb --no-createrole luma
+sudo -u postgres createdb -O luma luma
+sudo install -d -m 0700 /etc/luma
+if ! sudo test -e /etc/luma/luma.env; then
+  sudo install -m 0600 .env.example /etc/luma/luma.env
+fi
+sudo chmod 0600 /etc/luma/luma.env
+sudo sh -ec '
+  file=/etc/luma/luma.env
+  if ! grep -Eq "^[[:space:]]*HOLST_SESSION_KEY[[:space:]]*=[[:space:]]*[^[:space:]]" "$file"; then
+    key=$(openssl rand -base64 32)
+    sed -i "/^[[:space:]]*HOLST_SESSION_KEY[[:space:]]*=/d" "$file"
+    printf "\nHOLST_SESSION_KEY=%s\n" "$key" >>"$file"
+  fi
+'
+sudoedit /etc/luma/luma.env
+```
+
+Заполните TELEGRAM_BOT_TOKEN, LUMA_OWNER_ID, DEEPSEEK_API_KEY и HOLST_CLI_BIN. Храните отдельную защищённую копию HOLST_SESSION_KEY. При обновлениях сохраните прежний ключ. Служба сама задаёт пути, адрес приложения и подключение к БД через сокет. Временный каталог /run/luma должен находиться на tmpfs.
+
+## База и сеть
+
+Проверьте `pg_lsclusters` и `sudo -u postgres psql -Atc 'show config_file'`. Для выделенного кластера с портом 5432 и включённым include_dir conf.d скопируйте deploy/luma-postgres.conf в conf.d рядом с postgresql.conf. Перезапустите только этот кластер через `sudo pg_ctlcluster ВЕРСИЯ ИМЯ restart`. Убедитесь, что `sudo -u luma psql -X -d luma -Atc "SHOW listen_addresses"` выдаёт пустую строку. Не открывайте 5432 и 3000 в панели хостинга.
+
+```bash
+sudo install -m 0644 deploy/luma.service /etc/systemd/system/luma.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now luma
+```
+
+Проверьте фактический порт SSH по последнему полю SSH_CONNECTION. Держите текущую сессию открытой и проверьте повторный вход во второй сессии. Скрипт рассчитан на чистый UFW с IPv6. Первый вызов только печатает правила. Второй включает их.
+
+```bash
+ssh_port=${SSH_CONNECTION##* }
+bash deploy/firewall.sh "$ssh_port"
+sudo SSH_CONNECTION="$SSH_CONNECTION" bash deploy/firewall.sh "$ssh_port" --apply
+```
+
+В панели хостинга разрешите входящие TCP 80 и 443, SSH по фактическому порту с административных адресов. Примените ограничения и для IPv6. Не публикуйте порты контейнеров.
+
+## HTTPS
+
+Направьте A и при наличии IPv6 AAAA на этот сервер. Подставьте собственное доменное имя без схемы и пути. На новом выделенном сервере замените стандартную конфигурацию Caddy после проверки.
+
+```bash
+domain=luma.example.org
+sed "s/[{]\\\$LUMA_DOMAIN[}]/$domain/g" deploy/Caddyfile | sudo tee /etc/caddy/Luma.Caddyfile >/dev/null
+sudo caddy validate --adapter caddyfile --config /etc/caddy/Luma.Caddyfile
+sudo install -m 0644 /etc/caddy/Luma.Caddyfile /etc/caddy/Caddyfile
+sudo systemctl enable --now caddy
+sudo systemctl reload caddy
+sudo bash deploy/verify.sh "$domain"
+```
+
+Caddy получает сертификат и перенаправляет HTTP на HTTPS. Проверьте с внешней сети, что HTTPS открывается, а 3000 и 5432 недоступны по обоим протоколам IP. В BotFather укажите HTTPS-адрес только после проверки. Никогда не публикуйте npm run dev.

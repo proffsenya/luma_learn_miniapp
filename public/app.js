@@ -688,6 +688,11 @@ async function ownerPanel(){
   showDialog('Панель владельца',`<div class="owner-panel">
     <div class="metrics">${[[data.total,'Всего'],[data.active,'За сутки'],[data.weekly,'За 7 дней'],[data.monthly,'За 30 дней'],[data.subscribers,'Новости']].map(([n,label])=>`<div><b>${n}</b>${label}</div>`).join('')}</div>
     <small>Уникальные аккаунты Telegram, открывавшие Luma. Локальный профиль не учитывается.</small>
+    <details class="security-log">
+      <summary>Журнал безопасности</summary>
+      <small>До 50 последних записей за 30 дней. События одного типа сгруппированы по часам. Указано время последней попытки.</small>
+      ${data.security?.length?data.security.map(row=>`<article>${escape(row.label)}<small>${new Date(row.time).toLocaleString('ru-RU')} · Попыток — ${row.count}</small></article>`).join(''):'<p class="preview">Событий пока нет</p>'}
+    </details>
     <h3>Уведомления</h3>
     <div class="filters">${alertTypes.map(([key,label],i)=>`<button data-action="template" data-value="${key}" aria-pressed="${!i}">${label}</button>`).join('')}</div>
     <p class="preview"></p>

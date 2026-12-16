@@ -1,0 +1,11 @@
+{$LUMA_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy 127.0.0.1:3000 {
+		transport http {
+			response_header_timeout 180s
+		}
+	}
+}

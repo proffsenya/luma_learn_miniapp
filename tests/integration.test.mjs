@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -444,7 +444,7 @@ test('holst-cli 0.5.0 принимает код через stdin и изолир
       }[req.url] || {}));
     }).listen(0,'127.0.0.1');
     await once(mock,'listening');
-    const client = cliClient(root, 'holst', ['--base-url','http://127.0.0.1:' + mock.address().port]);
+    const client = cliClient(root, 'holst', ['--base-url','http://127.0.0.1:' + mock.address().port],randomBytes(32));
     t.after(async () => { client.close(); mock.close(); await rm(root,{recursive:true,force:true}); });
     t.mock.timers.enable({apis:['Date'],now:Date.now()});
     await client.start('1','test@example.com');
@@ -525,7 +525,7 @@ test('кэш CLI удаляется после чтения и при сбое, 
     if (!process.argv.includes(start ? '--offline' : '--refresh')) process.exit(1);
     console.log(JSON.stringify({board:'${BOARD}',from:start,next:start ? null : 1,objects:[{}]}));
   `);
-  const client = cliClient(root,process.execPath,[script]);
+  const client = cliClient(root,process.execPath,[script],randomBytes(32));
   for (const fail of [false,true]) {
     let pages = 0;
     const read = async () => {
@@ -539,8 +539,8 @@ test('кэш CLI удаляется после чтения и при сбое, 
     else await read();
     assert.equal(pages,fail ? 1 : 2);
     const dir = join(root,(await readdir(root)).find(x => x.length === 64));
-    assert.deepEqual(await readdir(dir),['session']);
-    assert.equal(await readFile(join(dir,'session'),'utf8'),'keep');
+    assert.deepEqual(await readdir(dir),['session.enc']);
+    assert.equal((await readFile(join(dir,'session.enc'))).includes('keep'),false);
   }
 });
 
@@ -571,7 +571,7 @@ test('фрейм Holst выбирается по названию или ссы�
     ];
     console.log(JSON.stringify({board:'${BOARD}',from,next:all || from ? null : objects.length,objects}));
   `);
-  const client = cliClient(root,process.execPath,[script]);
+  const client = cliClient(root,process.execPath,[script],randomBytes(32));
   const downloads = [], imports = [];
   client.connected = () => true;
   client.image = async (user,board,id) => { downloads.push(id); return 'photo'; };
@@ -1197,4 +1197,50 @@ test('Напоминания включены при первом входе, н
   t.after(()=>reopened.emit('close'));
   const saved=await prefs(reopened);
   assert.deepEqual([saved.review,saved.streak,saved.words,saved.news],[false,false,false,false]);
+});
+
+test('Журнал видит только владелец, записи группируются и не содержат личных данных',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const app=await createApp({botToken:BOT,ownerId:'42'});
+  t.after(()=>app.emit('close'));
+  const stats=id=>request(app,'GET','/api/owner/stats',{'x-telegram-init-data':signed(id,'private-name')});
+  assert.deepEqual((await stats(42)).body.security,[]);
+  for(let i=0;i<2;i++) assert.equal((await stats(5)).status,403);
+  await request(app,'GET','/api/state?secret=private-value',{'x-telegram-init-data':'private-secret'});
+  const entries=(await stats(42)).body.security;
+  assert.deepEqual(entries.map(e=>e.count).sort(),[1,2]);
+  assert.doesNotMatch(JSON.stringify(entries),/private/);
+  assert.equal((await request(app,'GET','/api/state',{'x-telegram-init-data':signed(5)})).body.security,undefined);
+  t.mock.timers.tick(31*86400000);
+  assert.deepEqual((await stats(42)).body.security,[]);
+});
+
+test('Шифрование Holst переносит старую сессию, защищает от подмены и удаляет временные данные при ошибке',async t=>{
+  const {vault}=await import('../server/holst-vault.mjs');
+  const {mkdir,readFile,access}=await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'luma-vault-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const key=randomBytes(32),id='a'.repeat(64),other='b'.repeat(64);
+  const dir=join(root,id),file=join(dir,'session.enc');
+  await mkdir(dir);
+  await writeFile(join(dir,'session'),'secret-fixture');
+  const v=vault(root,key);
+  await assert.rejects(access(join(dir,'session')),{code:'ENOENT'});
+  const bytes=await readFile(file);
+  assert.equal(bytes.includes('secret-fixture'),false);
+  await assert.rejects(v.run(id,async tmp=>{
+    assert.equal(await readFile(join(tmp,'session'),'utf8'),'secret-fixture');
+    throw Error('interrupted');
+  }),/interrupted/);
+  await assert.rejects(access(join(v.work(id),'session')),{code:'ENOENT'});
+  await v.run(id,tmp=>writeFile(join(tmp,'session'),'refreshed'));
+  assert.throws(()=>vault(root,randomBytes(32)));
+  const reopened=vault(root,key);
+  await reopened.run(id,async tmp=>assert.equal(await readFile(join(tmp,'session'),'utf8'),'refreshed'));
+  await mkdir(join(root,other));
+  await writeFile(join(root,other,'session.enc'),bytes);
+  await assert.rejects(reopened.run(other,()=>assert.fail('Подмена')));
+  bytes[30]^=1;
+  await writeFile(file,bytes);
+  await assert.rejects(reopened.run(id,()=>assert.fail('Подмена')));
 });

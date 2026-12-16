@@ -1,7 +1,8 @@
+import {vault} from './holst-vault.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ApiError, imageUrl } from './deepseek.mjs';
@@ -83,17 +84,17 @@ export function frameContents(nodes, frameId, nearby = false) {
   return result;
 }
 
-export function cliClient(root, binary = 'holst', prefix = []) {
+export function cliClient(root, binary = 'holst', prefix = [], key, runtime) {
+  const sessions=vault(root,key,runtime);
   const home = user => resolve(root, hash(user));
   const options = dir => ({ env: { PATH: process.env.PATH, HOME: dir, HOLST_HOME: dir,
     XDG_CACHE_HOME: resolve(dir, 'cache'), LANG: 'en_US.UTF-8' } });
   const args = (dir, rest) => [...prefix, '--home', dir, ...rest];
   async function command(user, rest, maxBuffer = 32 * 1024 * 1024) {
-    const dir = home(user);
     try {
-      const { stdout } = await run(binary, args(dir, rest), {
+      const { stdout } = await sessions.run(hash(user),dir=>run(binary, args(dir, rest), {
         ...options(dir), encoding: 'buffer', timeout: 90000, killSignal: 'SIGKILL', maxBuffer,
-      });
+      }));
       return stdout;
     } catch (e) {
       if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new ApiError(413, 'Слишком большой ответ Holst.');
@@ -103,7 +104,7 @@ export function cliClient(root, binary = 'holst', prefix = []) {
   const pending = new Map();
   const cooldown = new Map();
   const retryAfterMs = key => Math.max(0, (cooldown.get(key) ?? 0) - Date.now());
-  const connected = user => existsSync(resolve(home(user), 'session'));
+  const connected = user => sessions.has(hash(user));
   function cancel(user) {
     const p = pending.get(user);
     if (p) {
@@ -135,7 +136,7 @@ export function cliClient(root, binary = 'holst', prefix = []) {
       cooldown.set(address, now + 60000);
       cancel(user);
       mkdirSync(root, { recursive: true, mode: 0o700 });
-      const dir = resolve(root, '.login-' + randomUUID());
+      const dir = sessions.work('.login-' + randomUUID());
       mkdirSync(dir, { mode: 0o700 });
       // In redirected mode the CLI reads one line from stdin and prints no prompt beforehand.
       const child = spawn(binary, args(dir, ['auth','login','--email',email,'-o','json']),
@@ -151,11 +152,11 @@ export function cliClient(root, binary = 'holst', prefix = []) {
           let ok = false;
           try {
             if (current && p.sent && code === 0 && existsSync(resolve(dir, 'session'))) {
-              renameSync(dir, home(user));
+              sessions.saveLogin(hash(user),dir);
               ok = true;
             }
           } catch { /* Never expose session paths or CLI output. */ }
-          if (!ok) rmSync(dir, { recursive: true, force: true });
+          rmSync(dir, { recursive: true, force: true });
           finish(ok);
         });
       });
@@ -177,6 +178,7 @@ export function cliClient(root, binary = 'holst', prefix = []) {
     async logout(user) {
       cancel(user);
       if (connected(user)) await command(user, ['auth','logout']).catch(() => {});
+      rmSync(sessions.work(hash(user)), { recursive:true, force:true });
       rmSync(home(user), { recursive: true, force: true });
     },
     async *pages(user, board, { framesOnly = false, frameId = '', nearby = false } = {}) {
@@ -201,8 +203,7 @@ export function cliClient(root, binary = 'holst', prefix = []) {
         }
         if (frameId) yield frameContents(nodes,frameId,nearby);
       } finally {
-        // Only this user's CLI cache. Keep the login next to it intact.
-        await rm(resolve(home(user), 'cache'), { recursive:true, force:true, maxRetries:3 });
+        await rm(sessions.work(hash(user)), { recursive:true, force:true, maxRetries:3 });
       }
     },
     async image(user, board, id) {

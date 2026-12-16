@@ -42,3 +42,7 @@ branding/
 .DS_Store
 .idea/
 .vscode/
+
+session
+session.enc*
+.luma-cli-work/

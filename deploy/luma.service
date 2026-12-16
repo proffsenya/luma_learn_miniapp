@@ -1,0 +1,26 @@
+[Unit]
+Description=Luma Telegram Mini App
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+User=luma
+Group=luma
+WorkingDirectory=/opt/luma
+EnvironmentFile=/etc/luma/luma.env
+ExecStart=/usr/bin/env HOST=127.0.0.1 PORT=3000 HOLST_RUNTIME_DIR=/run/luma HOLST_CLI_HOME=/var/lib/luma/holst DATABASE_URL=postgresql://luma@localhost/luma?host=%%2Fvar%%2Frun%%2Fpostgresql /usr/bin/node server/index.mjs
+StateDirectory=luma
+StateDirectoryMode=0700
+RuntimeDirectory=luma
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

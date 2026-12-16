@@ -549,3 +549,5 @@ dialog:has(.guide) .icon-button { width: 40px; height: 40px; flex-basis: 40px; }
 dialog:has(.owner-panel) { padding: 0 16px 16px; overscroll-behavior: contain; }
 dialog:has(.owner-panel) .dialog-header { position: sticky; top: 0; background: var(--paper); padding-block: 12px; z-index: 1; }
 dialog:has(.owner-panel) h2 { font-size: 19px; }
+.security-log { margin: 14px 0; border-block: 1px solid var(--line); padding-bottom: 2px; }
+.security-log summary { cursor: pointer; padding: 13px 0; font-weight: 650; color: var(--blue); }

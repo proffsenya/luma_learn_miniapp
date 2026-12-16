@@ -73,3 +73,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   retry_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(user_id,kind,batch)
 );
 CREATE INDEX IF NOT EXISTS pending_delivery ON deliveries(created) WHERE status='queued';
+
+CREATE TABLE IF NOT EXISTS security_events (
+  bucket BIGINT NOT NULL, kind TEXT NOT NULL, last_seen BIGINT NOT NULL,
+  attempts BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(bucket,kind)
+);

@@ -1,3 +1,5 @@
+import {securityLog} from './security.mjs';
+import {sessionKey} from './holst-vault.mjs';
 import {notifications} from './notifications.mjs';
 import {connection} from '../scripts/local-postgres.mjs';
 import { gapFor } from '../public/practice.js';
@@ -102,6 +104,7 @@ export async function createApp({
   holstClient, bridgeOwner, holstToken, apiKey, model, extract = createDeepSeek({ apiKey, model }),
 } = {}) {
   const store = await openStore(postgres ?? await connection(local));
+  const security=securityLog(store.db);
   const alerts=notifications(store.db,{local,botToken,ownerId,send,streak:store.streak});
   const activeImports = new Map();
   async function importSource(deck, source, origin, bucket, verify = () => {}) {
@@ -174,7 +177,7 @@ export async function createApp({
     const zone=req.headers['x-luma-time-zone'];
     if(route.startsWith('/api/owner/')){
       if(!alerts.owner(user.id)) throw new ApiError(403,'Доступ только владельцу.');
-      if(req.method==='GET'&&route==='/api/owner/stats') return alerts.stats();
+      if(req.method==='GET'&&route==='/api/owner/stats') return {...await alerts.stats(),security:await security.list()};
       if(req.method==='POST'){
         if(!req.headers['content-type']?.startsWith('application/json') || req.headers['sec-fetch-site']==='cross-site')
           throw new ApiError(403,'Открой Luma заново.');
@@ -283,8 +286,10 @@ export async function createApp({
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data: blob: " + photoSources + "; connect-src 'self'; base-uri 'none'; form-action 'self'");
+    let path;
     try {
       const url = new URL(req.url, 'http://localhost');
+      path=url.pathname;
       if (url.pathname.startsWith('/api/')) {
         respond(res, 200, await api(req, url));
       } else {
@@ -296,6 +301,10 @@ export async function createApp({
         res.end(req.method === 'HEAD' ? undefined : bytes);
       }
     } catch (error) {
+      if(path?.startsWith('/api/') && error instanceof ApiError) {
+        await security.record(path,error.status,Boolean(req.headers['x-telegram-init-data']))
+          .catch(()=>console.error('Ошибка записи журнала безопасности'));
+      }
       if (!(error instanceof ApiError)) console.error(error.name, error.code ?? '');
       if (!res.destroyed) respond(res, error.status || 500, {
         error: error.status ? error.message : 'Ошибка сервера.',
@@ -322,7 +331,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     speech: local ? localSpeech() : undefined,
     local,
     holstClient: env.HOLST_CLI_ENABLED === '0' ? undefined :
-      cliClient(local ? './data/holst-local' : env.HOLST_CLI_HOME || './data/holst-users', env.HOLST_CLI_BIN || 'holst'),
+      cliClient(local ? './data/holst-local' : env.HOLST_CLI_HOME || './data/holst-users', env.HOLST_CLI_BIN || 'holst',[],
+        sessionKey(local,env.HOLST_SESSION_KEY),env.HOLST_RUNTIME_DIR),
     botToken: env.TELEGRAM_BOT_TOKEN,
     ownerId: env.LUMA_OWNER_ID?.trim(),
     bridgeOwner: env.HOLST_OWNER_TELEGRAM_ID?.trim(),
