@@ -1,0 +1,1620 @@
+import {effects, unlockAudio, toggleEffect, silence, cue, enterTask, clearMotion, pauseEffects} from './effects.js';
+import {shuffle, exercises, gapFor, choices, needsPractice} from './practice.js';
+const app = document.querySelector('#app');
+const dialog = document.querySelector('#dialog');
+const toast = document.querySelector('#toast');
+let telegram;
+let state;
+let screen = 'home';
+let query = '';
+let filter = 'all';
+let round;
+let importType = 'image';
+let selectedPhoto;
+let toastTimer;
+let stateRequest = 0;
+let lastStateJSON = '';
+
+const icons = {
+  mix: '<path d="M3 6h3c4 0 8 12 12 12h3m-3-3 3 3-3 3M3 18h3c1.5 0 3-2 4-4m4-5c1-2 2.5-3 4-3h3m-3-3 3 3-3 3"/>',
+  gap: '<path d="M3 5h18M3 12h4m10 0h4M3 19h18M10 14h4"/>',
+  mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>',
+  profile: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0Z"/>',
+  flip: '<path d="M3 11a9 9 0 0 1 15-6l3 3m0-6v6h-6M21 13a9 9 0 0 1-15 6l-3-3m0 6v-6h6"/>',
+  pages: '<path d="M12 6Q7 2 2 5v15q5-3 10 1 5-4 10-1V5q-5-3-10 1v15"/>',
+  cards: '<rect x="2" y="5" width="13" height="14" rx="2" transform="rotate(-12 8 12)"/><path d="m15 5 6 2q1 0 1 2l-3 11q0 2-2 1l-6-2"/>',
+  home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
+  book: '<path d="M4 19V5a2 2 0 0 1 2-2h14v18H6a2 2 0 0 1 0-4h14"/><path d="M8 7h8m-8 4h5"/>',
+  bolt: '<path d="m13 2-9 12h7l-1 8 10-12h-7l1-8z"/>',
+  plus: '<path d="M12 5v14m-7-7h14"/>',
+  arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  back: '<path d="M20 12H5m6 6-6-6 6-6"/>',
+  photo: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 16-5-5L5 21"/>',
+  sparkle: '<path d="M11 2 9.4 7.4 4 9l5.4 1.6L11 16l1.6-5.4L18 9l-5.4-1.6zm7 12-.8 2.2-2.2.8 2.2.8.8 2.2.8-2.2 2.2-.8-2.2-.8z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5zm9 9-9 5-9-5m18 4-9 5-9-5"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  link: '<path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
+  sound: '<path d="M11 5 6 9H3v6h3l5 4zm4 4a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>',
+  chevron: '<path d="m9 18 6-6-6-6"/>',
+  trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/>',
+  pencil: '<path d="m16 4 4 4L8 20H4v-4zm-2 2 4 4"/>',
+  inbox: '<path d="M5 4h14l3 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5z"/><path d="M2 14h6l2 3h4l2-3h6"/>',
+  flame: '<path d="M12.1 2.3c.4 3.8 3.6 5.2 4.7 8.6.7-.5 1.2-1.6 1.4-2.7a9.3 9.3 0 0 1 2.4 5.9 8.6 8.6 0 1 1-17.2.1c0-2.4 1.1-4.9 2.8-6.5 0 1.4.4 2.4.9 2.8.8-2.6 2.8-4.4 5-8.2Z" fill="currentColor" stroke="none"/><path d="M12.1 12.4c.5 2.2 2.8 2.8 2.8 5a2.9 2.9 0 1 1-5.8 0c0-1.8 1.6-3.1 3-5Z" fill="#ffe8aa" stroke="none"/>',
+};
+const svg = (name, size = 20) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+const err = message => `<p class="error" role="alert">${escape(message)}</p>`;
+const tabs = [['home', 'Сегодня', 'home'], ['practice', 'Практика', 'cards'], ['dictionary', 'Словарь', 'pages'], ['profile', 'Профиль', 'profile']];
+const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const weekDate = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+const sourceNames = { holst: 'Holst', upload: 'Из импорта', manual: 'Вручную' };
+const due = card => card.due <= Date.now();
+const plural = (n, forms) => n % 100 > 10 && n % 100 < 20 ? forms[2] : forms[n % 10 === 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 ? 1 : 2];
+
+async function api(path, options = {}) {
+  const headers = {
+    'X-Telegram-Init-Data': telegram?.initData ?? '',
+    'X-Luma-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+  };
+  if (options.body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(`/api${path}`, { ...options, headers });
+  const result = await response.json();
+  if (!response.ok) {
+    if (path === '/personal-holst/start' && result.retryAfterMs > 0)
+      codeAvailableAt = Date.now() + result.retryAfterMs;
+    throw new Error(result.error || 'Попробуй ещё раз.');
+  }
+  return result;
+}
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
+async function load({ background = false } = {}) {
+  const request = ++stateRequest;
+  const next = await api('/state');
+  if (request !== stateRequest || (background && !canRefresh())) return;
+  codeAvailableAt = Date.now() + (next.holst?.retryAfterMs ?? 0);
+  const snapshot = JSON.stringify(next);
+  if (background && snapshot === lastStateJSON) {
+    const count = app.querySelector('[data-due-count]')?.dataset.dueCount;
+    if (count !== undefined && Number(count) !== state.cards.filter(due).length) render();
+    return;
+  }
+  state = next;
+  lastStateJSON = snapshot;
+  render();
+}
+
+function canRefresh() {
+  if ([...app.querySelectorAll('[data-form="board"] input, [data-form^="holst-"] input')].some(x => x.value)) return false;
+  return !game?.busy && !document.hidden && !dialog.open && !round &&
+    !document.activeElement?.matches('input, textarea, select');
+}
+
+function refresh() {
+  if (canRefresh()) load({ background: true }).catch(() => {});
+}
+
+function notice(message, duration = 2600) {
+  toast.textContent = message;
+  toast.classList.add('shown');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('shown'), duration);
+}
+
+function heading(title, description, action = '') {
+  return `<header class="page-heading"><div><h1>${title}</h1><p>${description}</p></div>${action}</header>`;
+}
+const button = (label, action, icon, style = 'primary') =>
+  `<button type="button" class="button ${style}" data-action="${action}">${icon ? svg(icon, 19) : ''}<span>${label}</span></button>`;
+const empty = (title, copy, action = '') => `<div class="empty">${svg('inbox', 28)}<strong>${title}</strong><p>${copy}</p>${action}</div>`;
+const visibleCards = () => state.cards.filter(card => {
+  const found = [card.term, card.translation].some(value => value.toLowerCase().includes(query.trim().toLowerCase()));
+  return found && (filter === 'all' || (filter === 'due' ? due(card) : card.origin === 'holst'));
+});
+
+function wordRows(cards, edit = false) {
+  if (!cards.length) return empty('Здесь пока пусто', 'Добавь слово или попробуй другой запрос.');
+  return cards.map(card => `<article class="word-row">
+    <span class="word-letter">${escape(card.term[0].toUpperCase())}</span>
+    <div class="word-main"><div class="word-term"><strong>${escape(card.term)}</strong><span class="ipa">${escape(card.ipa)}</span></div>
+    <div class="translation">${escape(card.translation)}</div>${edit && card.example ? `<p class="example">${escape(card.example)}</p>` : ''}</div>
+    <span class="source-tag ${card.origin === 'holst' ? 'holst-tag' : ''}">${escape(sourceNames[card.origin])}</span>
+    ${edit ? `<button class="icon-button" data-action="edit" data-id="${card.id}" aria-label="Редактировать ${escape(card.term)}">${svg('pencil', 17)}</button>` : ''}
+    <button class="icon-button sound-button" data-action="speak" data-id="${card.id}" aria-label="Произнести ${escape(card.term)}">${svg('sound', 18)}</button>
+    ${edit ? `<button type="button" class="icon-button delete-card" data-action="delete-card" data-id="${card.id}" aria-label="Удалить ${escape(card.term)}">${svg('trash',18)}</button>` : ''}</article>`).join('');
+}
+
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+let theme = 'auto';
+try { theme = localStorage.getItem('luma-theme') || localStorage.getItem('wordroom-theme') || 'auto'; } catch { /* Private webview */ }
+function applyTheme() {
+  const scheme = theme === 'auto' ? (telegram?.initData ? telegram.colorScheme : systemTheme.matches ? 'dark' : 'light') : theme;
+  document.documentElement.dataset.theme = scheme;
+  const color = scheme === 'dark' ? '#121621' : '#EEF4FC';
+  document.querySelector('meta[name=theme-color]').content = color;
+  if (telegram?.initData && telegram.isVersionAtLeast('6.9')) {
+    telegram.setHeaderColor(color);
+    telegram.setBackgroundColor(color);
+  }
+}
+systemTheme.addEventListener('change', applyTheme);
+applyTheme();
+
+let game;
+function newGame() {
+  const cards = [];
+  const used = new Set();
+  const matched = new Set(state.matched);
+  const available = state.cards.filter(c => !matched.has(c.id));
+  const previous = state.cards.filter(c => matched.has(c.id));
+  if (!available.length) shuffle(previous);
+  const pool = [...available, ...previous];
+  for (const card of pool) {
+    const term = card.term.toLowerCase();
+    const translation = card.translation.toLowerCase();
+    if (used.has(term) || used.has(translation)) continue;
+    cards.push(card);
+    used.add(term);
+    used.add(translation);
+    if (cards.length === 3) break;
+  }
+  const translations = shuffle([...cards]);
+  if (translations.length > 1 && translations.every((c,i) => c === cards[i])) translations.push(translations.shift());
+  return { run:newRun(cards.length), cards, translations, solved: new Set(), day: state.streak.week.find(d => d.today).day };
+}
+
+function tile(card, side) {
+  const solved = game.solved.has(card.id);
+  const text = card[side];
+  const selected = game.selected?.id === card.id && game.selected.side === side;
+  return `<button data-action="pair" data-id="${card.id}" data-value="${side}" lang="${side === 'term' ? 'en' : 'ru'}"
+    class="tile ${text.length > 20 ? 'compact' : ''} ${solved ? 'solved' : ''}" aria-pressed="${selected}" ${solved ? 'disabled' : ''}>
+    ${solved ? svg('check',16) : ''}${escape(text)}</button>`;
+}
+
+function pairGame() {
+  if (!game || !state.streak.week.some(d => d.today && d.day === game.day) ||
+      game.cards.some(c => !state.cards.some(s => s.id === c.id && s.term === c.term && s.translation === c.translation)) ||
+      game.cards.length < Math.min(3,state.cards.length) && !game.solved.size && !game.selected) game = newGame();
+  const { cards, translations, solved } = game;
+  return `<section class="pair-game">
+      <header><h2>Найди пары</h2><span aria-live="polite">${solved.size} из ${cards.length}</span></header>
+      ${solved.size === cards.length ? `<div class="won-round">${svg('sparkle',34)}<h3>Все пары найдены! +${game.xp} XP</h3>
+        ${button('Следующий раунд','pair-next','arrow')}</div>`
+        : `<div class="tiles">${cards.map((c,i) => tile(c,'term') + tile(translations[i],'translation')).join('')}</div>`}
+    </section>`;
+}
+
+function goalText() {
+  const {count,goal,todayDone} = state.streak;
+  return todayDone ? 'Серия за сегодня засчитана' : `Для серии · ${count} из ${goal} ${goal === 1 ? 'слова' : 'слов'}`;
+}
+
+function home() {
+  if (round?.interval) return practice();
+  if (!state.cards.length) {
+    const linked = state.holst?.boards.length || state.boards.length;
+    const title = linked ? 'Мои доски Holst' : state.holst?.connected ? 'Добавить доску Holst' : 'Подключить Holst';
+    return `<div class="dashboard welcome">
+    ${streakCard(state.streak)}
+      <section class="daily"><h1>Мой словарь</h1><p>Добавь первые слова для тренировки</p><img src="/pip.webp" alt=""></section>
+      <section class="panel">
+        <span class="source-icon">${svg('link',24)}</span>
+        <h2>${linked ? 'Слова с уроков' : 'Перенеси слова из Holst'}</h2>
+        <p>${linked ? 'Открой профиль, чтобы проверить импорт с доски.' : state.holst && !state.holst.connected ? 'Войди по почте Holst, подтверди код и вставь ссылку на доску.' : 'Вставь ссылку на доску в профиле.'}</p>
+        ${button(title,'nav-profile','arrow')}
+      </section>
+      ${button('Добавить слово вручную','manual','plus','secondary')}
+    </div>`;
+  }
+  const {goal,count,todayDone} = state.streak;
+  const pending = state.cards.filter(due).length;
+  return `<div class="dashboard">
+    ${streakCard(state.streak)}
+    <section class="daily">
+      <h1>${todayDone ? 'Цель достигнута!' : 'Цель на сегодня'}</h1>
+      <p>${todayDone ? 'Серия засчитана' : `Верно <b>${count}</b> из ${goal} ${goal === 1 ? 'слова' : 'слов'}`}</p>
+      ${goal ? `<div class="goal-bar" aria-hidden="true">${Array.from({length:goal},(_,i) => `<i class="${i<count?'won':''}"></i>`).join('')}</div>` : ''}
+      ${button('Начать микс','review-mix','arrow','mix-start')}
+      <img src="/pip.webp" alt="">
+    </section>
+    ${pairGame()}
+    <section class="today"><h2>Мои карточки</h2>
+      <button data-action="review-due" data-due-count="${pending}" ${pending ? '' : 'disabled'}>${svg('cards',25)}
+        <span>Повторение<small>${pending ? pending+' '+plural(pending,['слово','слова','слов'])+' по расписанию' : 'На сейчас всё повторено'}</small></span>
+        ${svg(pending ? 'chevron' : 'check')}</button>
+      <button data-action="manual">${svg('plus',25)}<span>Создать карточку</span>${svg('chevron')}</button>
+    </section></div>`;
+}
+
+async function pickPair(id, side) {
+  const current = game;
+  if (current.busy || current.solved.has(id)) return;
+  const first = current.selected;
+  if (!first || first.side === side) {
+    cue('tap');
+    current.selected = first?.id === id ? null : { id, side };
+    for (const tile of document.querySelectorAll('.tile')) {
+      tile.setAttribute('aria-pressed', String(Boolean(current.selected && +tile.dataset.id === id && tile.dataset.value === side)));
+    }
+    return;
+  }
+  current.busy = true;
+  current.selected = null;
+  try {
+    const card = current.cards.find(c => c.id === id);
+    stateRequest++;
+    const pending = post('/match', {cardId:id, pickedId:first.id, translation:card.translation,run:current.run});
+    if (first.id !== id) {
+      const wrong = document.querySelectorAll(`.tile[aria-pressed=true], .tile[data-id="${id}"][data-value="${side}"]`);
+      cue('miss');
+      wrong.forEach(tile => tile.classList.add('miss'));
+      const [miss] = await Promise.all([pending,new Promise(resolve => setTimeout(resolve, 380))]);
+      runResult(current,miss);
+      if (screen==='home' || round?.mode==='pairs') showReward(miss,false);
+      wrong.forEach(tile => { tile.classList.remove('miss'); tile.setAttribute('aria-pressed','false'); });
+      return;
+    }
+    const result = await pending;
+    runResult(current,result);
+    state.matched = result.matched;
+    state.streak = result.streak;
+    current.solved.add(id);
+
+    if (screen === 'home' || round?.mode === 'pairs') {
+      showReward(result,true);
+      render();
+      const won = current.solved.size === current.cards.length;
+      cue(result.newStudyDay ? 'goal' : won ? 'win' : 'right',won ? '.won-round' : `.tile[data-id="${id}"]`);
+    }
+  } catch (error) {
+    if (screen === 'home' || round?.mode === 'pairs') { render(); await load().catch(() => {}); }
+    throw error;
+  } finally {
+    current.busy = false;
+  }
+}
+
+function browseStep(step) {
+  if (round?.mode !== 'browse') return;
+  const next = round.index+step;
+  if (next<0 || next>=round.cards.length) return;
+  window.speechSynthesis?.cancel();
+  round.index = next;
+  round.revealed = round.hinted = false;
+  render();
+  enterTask();
+}
+
+let swipe;
+app.addEventListener('pointerdown',event=>{
+  swipe = null;
+  if (round?.mode !== 'browse' || !event.isPrimary || !event.target.closest('.turn')) return;
+  swipe = {id:event.pointerId,x:event.clientX,y:event.clientY};
+  event.target.setPointerCapture?.(event.pointerId);
+});
+app.addEventListener('pointercancel',()=>{swipe=null;});
+app.addEventListener('pointerup',event=>{
+  if (!swipe || event.pointerId !== swipe.id) return;
+  const dx = event.clientX-swipe.x, dy = event.clientY-swipe.y;
+  swipe=null;
+  if (Math.abs(dx)<40 || Math.abs(dx)<Math.abs(dy)*1.4) return;
+  // The release after a swipe can also dispatch a click on the flip button.
+  const suppress = e=>e.stopPropagation();
+  event.target.addEventListener('click', suppress,{once:true});
+  setTimeout(()=>event.target.removeEventListener('click',suppress), 100);
+  browseStep(dx<0 ? 1 : -1);
+});
+document.addEventListener('keydown',event=>{
+  if (round?.mode!=='browse' || dialog.open || event.altKey || event.metaKey || event.ctrlKey) return;
+  if (event.key==='ArrowRight' || event.key==='ArrowLeft') {
+    event.preventDefault();
+    browseStep(event.key==='ArrowRight' ? 1 : -1);
+  }
+});
+
+function reviewRound() {
+  const browse = round.mode === 'browse';
+  const { cards, index } = round;
+  const card = cards[index];
+  const label = card.phrasal ? 'Фразовый глагол' : card.term.includes(' ') ? 'Выражение' : 'Слово';
+  return `<div class="lesson ${browse ? 'browse' : ''}">
+    <header><h1>${browse ? 'Карточки' : 'Повторение'}</h1><strong>${index + 1} из ${cards.length}</strong></header>
+    ${browse ? `<progress value="${index+1}" max="${cards.length}" aria-label="Позиция в словаре"></progress>` :
+    `<div class="segments" aria-hidden="true">${cards.map((_,i) => `<i class="${round?.marks[i] || (i === index ? 'filled' : '')}"></i>`).join('')}</div>`}
+    <article class="study-card ${round?.revealed ? 'turned' : ''}">
+      <button class="turn" data-action="home-reveal" aria-label="${round?.revealed ? 'Вернуться к слову' : 'Перевернуть карточку'}"></button>
+      <div class="study-top">${label}<button data-action="speak" data-id="${card.id}" aria-label="Произнести">${svg('sound',22)}</button></div>
+      <div class="faces">
+        <div class="front">
+          <h2 lang="en" class="${card.term.length > 15 ? 'long' : card.term.length > 10 ? 'medium' : ''}">${escape(card.term)}</h2>
+          <p class="phonetics">${escape(card.ipa)}</p>
+        </div>
+        <div class="back">
+          <strong class="meaning">${escape(card.translation)}</strong>
+          <p lang="en">${escape(card.term)}</p>
+        </div>
+      </div>
+      <div class="example-line">
+        <div class="hint-area" aria-live="polite">${reviewHint()}</div>
+        <img src="/pip.webp" alt="">
+      </div>
+    </article>
+    <div class="actions">${reviewActions()}</div>
+    ${browse ? '<p class="browse-note">Листай влево и вправо. Нажми, чтобы перевернуть.</p>' : ''}
+    ${button('Выйти','finish','back','exit-round')}</div>`;
+}
+
+function reviewActions() {
+  if (round.mode === 'browse') {
+    const last = round.index === round.cards.length-1;
+    return `<button class="button secondary" data-action="browse-prev" ${round.index===0?'disabled':''}>${svg('back',18)} Назад</button>
+      ${last ? button('Сначала','browse-first','flip') : button('Дальше','browse-next','arrow')}`;
+  }
+  if (round.feedback) return button(round.index + 1 === round.cards.length ? 'К результатам' : 'Дальше', 'next', 'arrow');
+  return `${button('Не помню','wrong','close','secondary')}${button('Помню','right','check')}`;
+}
+
+function turnCard(card, revealed) {
+  round.revealed = revealed;
+  card.classList.toggle('turned', revealed);
+  card.querySelector('.turn').setAttribute('aria-label', revealed ? 'Вернуться к слову' : 'Перевернуть карточку');
+  card.querySelector('.hint-area').innerHTML = reviewHint();
+}
+
+function reviewHint() {
+  const example = round.cards[round.index].example?.trim();
+  if (round.revealed) return `<span class="flip-note">${svg('flip',16)} Нажми, чтобы вернуться</span>`;
+  const sample = round.hinted && example ? `<p class="sample" lang="en">${escape(example)}</p>` : '';
+  const label = !example ? 'Подсказка · перевод' : round.hinted ? '2/2 · Перевод' : '1/2 · Пример';
+  return `${sample}<button class="hint-button" data-action="hint" aria-label="Подсказка ${label}">${svg('sparkle',16)}${label}</button>
+    <span class="flip-note">${svg('flip',15)} Нажми на карточку</span>`;
+}
+
+function boardRow(row) {
+  const status = !row.last_sync ? 'В очереди'
+    : (row.sync_ok ? `Добавлено слов за проверку — ${row.added}` : 'Ошибка импорта. Повторим автоматически') +
+      ' · ' + new Date(row.last_sync).toLocaleString('ru', { dateStyle:'short', timeStyle:'short' });
+  return `<article class="board-row">
+    <a href="https://app.holst.so/board/${row.board}" target="_blank" rel="noopener noreferrer">${row.board}</a>
+    <small>${status}</small>
+    <div class="actions">
+    <button class="button secondary" data-action="remove" data-value="${row.id}">Отключить</button></div>
+  </article>`;
+}
+let codeAvailableAt = 0;
+let codeTimer;
+function updateCodeTimer() {
+  clearTimeout(codeTimer);
+  const button = document.querySelector('[data-form="holst-start"] button');
+  if (!button || button.dataset.sending) return;
+  const remaining = codeAvailableAt - Date.now();
+  const seconds = Math.ceil(remaining / 1000);
+  button.disabled = seconds > 0;
+  if (seconds <= 0) {
+    button.textContent = 'Получить код';
+    return;
+  }
+  const clock = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  button.textContent = 'Повторить через ' + clock;
+  codeTimer = setTimeout(updateCodeTimer, remaining - (seconds - 1) * 1000);
+}
+
+function holstSteps(h) {
+  const step = h.connected ? 2 : h.waiting ? 1 : 0;
+  return `<ol class="connect-steps">${['Почта','Код','Доска'].map((title,i) =>
+    `<li class="${i < step ? 'done' : ''}" ${step === i ? 'aria-current="step"' : ''}><span>${i < step ? svg('check',15) : i+1}</span>${title}</li>`).join('')}</ol>`;
+}
+
+const formatCount = n => n.toLocaleString('ru-RU');
+function holstStatus(b) {
+  if (b.running) {
+    if (b.cancelling) return 'Останавливаем после текущего материала…';
+    return b.processed ? 'Обработано материалов — ' + formatCount(b.processed) : 'Читаем доску…';
+  }
+  const date = new Date(b.last_sync).toLocaleString('ru', {dateStyle:'short',timeStyle:'short'});
+  const summary = b.added === null ? 'Подключена' :
+    b.processed === 0 && !b.error && !b.added ? 'Новых материалов нет' :
+    (b.processed == null ? '' : 'Обработано материалов — ' + formatCount(b.processed) + ' · ') +
+      'Добавлено слов — ' + formatCount(b.added);
+  return escape(summary + ' · ' + date + (b.error ? ' · ' + b.error : ''));
+}
+
+function importAllDialog(board) {
+  showDialog('Импортировать всю доску?', `<form data-form="import-all" data-id="${board.id}" class="form-stack">
+    <p class="field-hint">Проверим все фреймы и материалы за их пределами, включая новые.${board.remaining ? ' С момента подключения осталось проверить до ' + formatCount(board.remaining) + ' исходных материалов.' : ''}</p>
+    <p class="field-hint"><strong>Распознавание в DeepSeek платное.</strong> На большой доске импорт может занять много времени. Можно остановить его и продолжить позже. Твои правки и прогресс сохранятся.</p>
+    <div class="form-error"></div><button class="button primary">Начать импорт</button>
+  </form>`);
+}
+
+async function pickFrame(row) {
+  showDialog('Выбери фрейм','<p class="field-hint" role="status">Загружаем список из Holst…</p>');
+  const status = dialog.querySelector('[role=status]');
+  try {
+    const {frames} = await post('/personal-holst/frames',{id:row.id});
+    if (!dialog.open || !status.isConnected) return;
+    if (!frames.length) { status.textContent = 'На доске нет фреймов.'; return; }
+    const connected = new Set(state.holst.boards.filter(b => b.board === row.board).map(b => b.frame_id));
+    const names = new Map();
+    for (const f of frames) names.set(f.title,(names.get(f.title) || 0)+1);
+    showDialog('Выбери фрейм',`<form class="form-stack" data-form="holst-attach">
+      <input type="hidden" name="url" value="https://app.holst.so/board/${row.board}">
+      <input type="search" aria-label="Поиск фрейма" placeholder="Название или номер урока">
+      <div class="frame-list"></div>
+      <label class="checkbox"><input type="checkbox" name="nearby" checked>Стикеры над и под фреймом</label>
+      <small class="field-hint">Включим свободные стикеры в пределах ширины фрейма на расстоянии до одной высоты стикера. Импорт запускается отдельно.</small>
+      <div class="form-error"></div><button class="button primary" disabled>Добавить фрейм</button>
+    </form>`);
+    const list = dialog.querySelector('.frame-list');
+    const search = dialog.querySelector('input[type=search]');
+    const submit = dialog.querySelector('.primary');
+    const filter = () => {
+      const term = search.value.trim().toLowerCase();
+      submit.disabled = true;
+      list.innerHTML = frames.filter(f => (f.title+' '+f.id).toLowerCase().includes(term)).map(f =>
+        `<label><input type="radio" name="frame" value="${f.id}" ${connected.has(f.id) ? 'disabled' : ''}>
+          <span>${escape(f.title)}${names.get(f.title)>1 ? ' · '+f.id.slice(0,8) : ''}${connected.has(f.id) ? ' · подключён' : ''}</span></label>`
+      ).join('') || '<small>Фрейм не найден</small>';
+      list.scrollTop = 0;
+    };
+    search.oninput = filter;
+    search.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+    list.onchange = () => { submit.disabled = false; };
+    filter();
+  } catch (error) { status.textContent = error.message; }
+}
+
+function holstPanel(h) {
+  const action = (key, title, id = '', primary = false) =>
+    `<button type="button" class="button ${primary ? 'primary' : 'secondary'}" data-action="holst-${key}" data-value="${id}">${title}</button>`;
+  const form = (key, label, input, title) => `<form data-form="holst-${key}" class="form-stack">
+    <label>${label}<input ${input} required></label><div class="form-error"></div>
+    <button class="button primary">${title}</button></form>`;
+  if (h.waiting) return `${holstSteps(h)}<p class="field-hint">Введи код из письма Holst в течение 5 минут. Если письма нет, проверь спам.</p>
+    ${form('confirm','Код из письма','name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10"','Подтвердить код')}
+    ${action('logout','Отменить вход')}`;
+  if (!h.connected) return `${holstSteps(h)}
+    <p class="field-hint">Укажи почту своего аккаунта Holst. После подтверждения кода сможешь добавить доску по ссылке.</p>
+    ${form('start','Почта Holst','name="email" type="email" autocomplete="email" autocapitalize="none" maxlength="254" placeholder="Электронная почта"','Получить код')}
+    <small class="privacy">Вход через неофициальный holst-cli. Luma сохранит сессию ${state.local ? 'на этом компьютере' : 'на сервере'}. Код не сохраняется.</small>`;
+  const attach = `<p class="field-hint">Открой доску в Holst, нажми «Поделиться» и скопируй ссылку.</p>
+    <form data-form="holst-attach" class="form-stack">
+      <label>Ссылка на доску<input name="url" type="url" placeholder="https://app.holst.so/share/b/…" maxlength="4096" required></label>
+      <label>Фрейм · необязательно<input name="frame" type="text" placeholder="Название, ссылка или ID" maxlength="4096" aria-describedby="frame-help"></label>
+      <small class="field-hint" id="frame-help">Для отдельного урока укажи фрейм. Оставь поле пустым, чтобы подключить всю доску.</small>
+      <div class="form-error"></div><button class="button primary">Добавить доску</button>
+    </form>`;
+  return `${h.boards.length ? '' : holstSteps(h) + attach}
+    ${!h.enabled ? `<p class="sync-hint">Доску можно подключить. Для распознавания нужен ключ DeepSeek.</p>` : ''}
+    ${h.boards.length ? '<p class="field-hint">Можно один раз импортировать всю доску, а дальше добавлять уроки через «Выбрать фрейм». Каждый импорт запускается вручную.</p>' : ''}
+    ${h.boards.map(b => `<article class="board-row">
+      <strong>${b.frame_id ? escape(b.frame_title) : 'Вся доска'}</strong>
+      <a href="https://app.holst.so/board/${b.board}${b.frame_id ? '?objectId=' + b.frame_id : ''}" target="_blank" rel="noopener noreferrer">${b.board}</a>
+      <small role="status">${holstStatus(b)}</small>
+      ${b.remaining ? `<small>Материалы до подключения · осталось проверить до ${formatCount(b.remaining)}</small>` : ''}
+      ${b.frame_id ? `<label class="checkbox nearby"><input type="checkbox" data-nearby="${b.id}" ${b.nearby ? 'checked' : ''} ${b.running ? 'disabled' : ''}>Стикеры над и под фреймом</label>` : ''}
+      <div class="actions">
+      ${b.running && !b.cancelling ? action('stop','Остановить',b.id) : ''}
+      ${h.enabled && !b.running && !b.frame_id ? action('all','Импортировать всё',b.id,true) : ''}
+      ${!b.running ? action('pick','Выбрать фрейм',b.id) : ''}
+      ${h.enabled && !b.running ? action('sync', b.frame_id ? 'Импортировать фрейм' : 'Только изменения', b.id,b.frame_id) : ''}
+      ${!b.running ? action('remove','Отключить',b.id) : ''}</div></article>`).join('')}
+    ${h.boards.length ? `<details class="more-boards"><summary>Добавить ещё одну доску</summary>${attach}</details>` : ''}
+    <div class="logout">${action('logout','Выйти из Holst')}</div>`;
+}
+
+function panda(happy) {
+  return `<svg class="panda ${happy?'cheer':'coach'}" viewBox="0 0 100 94" aria-hidden="true">
+    <path fill="#315cff" d="M19 70Q50 57 81 70L52 94Z"/>
+    <g fill="#ac4321" stroke="#f87525" stroke-width="6"><path d="M8 40Q2 -14 38 22Z"/><path d="M92 40Q98 -14 62 22Z"/></g>
+    <path fill="#ff802e" d="M50 13C15 13 2 42 4 56C6 81 94 83 96 56C98 42 85 13 50 13"/>
+    <g fill="#fff0d8"><path d="M33 38C0 33 0 73 46 74L38 62Q23 56 33 38M67 38C100 33 100 73 54 74L62 62Q77 56 67 38"/>
+    <ellipse cx="50" cy="61" rx="19" ry="14"/><ellipse cx="34" cy="31" rx="7" ry="4"/><ellipse cx="66" cy="31" rx="7" ry="4"/></g>
+    <g fill="#45261c"><ellipse cx="50" cy="55" rx="6" ry="4"/>
+    ${happy ? '<path d="M24 47Q31 34 38 47M62 47Q69 34 76 47" stroke="#45261c" stroke-width="4" stroke-linecap="round" fill="none"/><path d="M42 61Q50 79 58 61Z"/>' :
+    '<ellipse cx="31" cy="45" rx="5" ry="7"/><ellipse cx="69" cy="45" rx="5" ry="7"/><path d="M44 62Q50 67 56 62" fill="none" stroke="#45261c" stroke-width="3" stroke-linecap="round"/><g fill="white"><circle cx="33" cy="43" r="2"/><circle cx="71" cy="43" r="2"/></g>'}</g>
+    <g fill="#ffb091"><ellipse cx="24" cy="55" rx="6" ry="3"/><ellipse cx="76" cy="55" rx="6" ry="3"/></g></svg>`;
+}
+
+function showReward(result, hit) {
+  const r = result.reward;
+  if (!r) return;
+  Object.assign(state.progress, {level:r.level,xp:r.xp,combo:r.combo});
+  const day = state.progress.days.at(-1);
+  day.count = (day.count || 0)+1;
+  const message = [
+    result.newStudyDay && 'День засчитан!',
+    r.levelUp && 'Уровень '+r.level+'!',
+    r.bonus && 'Комбо ×'+r.combo+'!',
+    !hit && 'Попробуй ещё, ты справишься!',
+    r.finish && 'Раунд завершён'
+  ].filter(Boolean).join(' · ');
+  const accent = r.bonus || r.levelUp || result.newStudyDay;
+  notice('',accent ? 2100 : 1100);
+  toast.innerHTML = `<div class="reward ${accent ? 'milestone' : ''}" data-combo="${r.bonus || 0}">${panda(hit)}
+    <span>${message || 'Верно!'}${r.gained ? ` <b>+${r.gained} XP</b>` : ''}</span></div>`;
+  if (r.bonus && !result.newStudyDay) cue('win','.reward');
+}
+
+function levelPanel() {
+  const {level,xp,combo} = state.progress;
+  return `<section class="panel levels">
+    <div class="level-head">${panda(true)}<div><h2>Уровень ${level}</h2><small>${xp} XP · до следующего ${100-xp%100} XP</small></div></div>
+    <progress value="${xp%100}" max="100" aria-label="Прогресс уровня"></progress>
+    <div class="level-footer"><span>⚡ Комбо ×${combo}</span><span>❄️ ${state.streak.freezeReady ? 'Заморозка готова' : 'Снова '+shortDate(state.streak.refill)}</span></div>
+    <details><summary>Как это работает</summary>
+    Каждые 100 XP открывают новый уровень. За правильный ответ даём 5 XP, за завершённый раунд ещё 10 XP. За 3, 5 и каждые 10 верных ответов подряд в течение дня добавляем 3, 5 и 10 XP соответственно. Ошибка обнуляет комбо.
+    <p>Заморозка автоматически защищает серию на один пропущенный день. Он не добавляет дней к серии. Заморозка восстанавливается через 7 дней.</p></details>
+  </section>`;
+}
+
+const shortDate = day => new Date(day+'T00:00:00Z').toLocaleDateString('ru',{day:'numeric',month:'short',timeZone:'UTC'});
+function statsPanel() {
+  const {days} = state.progress;
+  const total = state.cards.reduce((s,c)=>s+c.attempts,0);
+  const hits = state.cards.reduce((s,c)=>s+c.correct,0);
+  const learned = state.cards.filter(c=>c.stage>=5).length;
+  const learning = state.cards.filter(c=>c.attempts && c.stage<5).length;
+  const difficult = state.cards.filter(c=>c.attempts>c.correct)
+    .sort((a,b)=>(b.attempts-b.correct)-(a.attempts-a.correct) || a.stage-b.stage).slice(0,5);
+  const offset = (new Date(days[0].day).getUTCDay()+6)%7;
+  return `<section class="panel stats"><h2>Моя статистика</h2>
+    <div class="metrics">${[[learned,'Выучено'],[learning,'В работе'],[total?Math.round(100*hits/total)+'%':'—','Точность']].map(([v,t])=>`<div><b>${v}</b>${t}</div>`).join('')}</div>
+    <small class="field-hint">Ещё не начато — ${state.cards.length-learned-learning}. Выучены слова с интервалом повторения 30 дней. Точность учитывает ответы по карточкам словаря без игры в пары.</small>
+    <h3>Активность за 30 дней</h3>
+    <div class="heatmap">${weekdays.map(d=>`<span>${d}</span>`).join('')}${'<i></i>'.repeat(offset)}
+      ${days.map(({day,count})=>{
+        const ice = state.streak.frozen.includes(day);
+        const strength = count===null ? 'past' : count>=20?4:count>=10?3:count>=5?2:count?1:0;
+        const label = shortDate(day)+' · '+(count===null?'была активность':count+' '+plural(count,['ответ','ответа','ответов']))+(ice?' · заморозка':'');
+        return `<button data-action="activity" data-value="${label}" aria-label="${label}" data-heat="${strength}">${ice?'❄':Number(day.slice(-2))}</button>`;
+      }).join('')}
+    </div>
+    <div class="heat-key">Меньше ${[0,1,2,3,4].map(n=>`<i data-heat="${n}"></i>`).join('')} Больше</div>
+    <small class="field-hint" id="day-info" role="status">Нажми на день, чтобы увидеть число ответов.</small>
+    ${days.some(d=>d.count===null)?'<small class="field-hint">Пунктиром отмечены занятия без точного числа ответов.</small>':''}
+    <h3>Самые сложные слова</h3>
+    ${difficult.map(c=>`<div class="hard-word"><span>${escape(c.term)}<small>${escape(c.translation)}</small></span><b>${c.attempts-c.correct} из ${c.attempts}</b></div>`).join('') || '<small class="field-hint">Пока нет ошибок.</small>'}
+    ${difficult.length ? '<small class="field-hint">Ошибки из общего числа попыток</small>' : ''}
+    ${state.cards.some(needsPractice) ? button('Работа над ошибками','review-errors','arrow','secondary') : ''}
+  </section>`;
+}
+
+function goalPicker() {
+  const {target,todayDone} = state.streak;
+  const options = [[5,'Лёгкий'],[10,'Обычный'],[20,'Интенсивный'],[30,'Максимальный']];
+  const hint = todayDone ? 'Сегодняшний день уже засчитан. Новая цель для серии начнёт действовать завтра.' :
+    'Засчитываются разные слова во всех режимах. Ошибки не сбрасывают прогресс.';
+  return `<section class="panel goal-picker"><h2>Цель на день</h2>
+    <div class="goal-options" role="group" aria-label="Слов в день">
+      ${options.map(([n,label]) => `<button data-action="goal" data-value="${n}" aria-pressed="${target===n}">
+        <span>${label}</span><strong>${n} слов</strong>${target===n ? svg('check',17) : ''}
+      </button>`).join('')}
+    </div>
+    <p class="field-hint">${hint} ${state.cards.length < target ? 'Пока слов меньше цели, достаточно пройти весь словарь.' : ''}</p>
+  </section>`;
+}
+
+function openGuide() {
+  const sections = [
+    ['С чего начать', [
+      ['plus','Добавить слова','Нажми «+» вверху экрана. Добавь слово с переводом вручную, вставь список или загрузи фото. Проверь результат в «Словаре». Для импорта с доски открой Holst в профиле.'],
+      ['cards','Повторение','На экране «Сегодня» открой «Повторение». Вспомни перевод и нажми на карточку, чтобы проверить себя. Если есть пример, его можно открыть до перевода.',
+        '«Помню» увеличивает интервал до 1, 3, 7, 14 и затем 30 дней. «Не помню» открывает ответ. Перейди дальше, когда будешь готов. Слово вернётся через 10 минут.',
+        'В раунде до 12 слов. Сначала идут те, которые уже пора повторить, затем новые. Если кнопка неактивна, на сейчас всё повторено.'],
+      ['layers','Карточки','В «Практике» открой «Карточки». Листай весь словарь влево и вправо или используй кнопки. Нажми на карточку, чтобы увидеть перевод, и ещё раз, чтобы вернуться к слову. Просмотр не даёт XP и не идёт в зачёт дня.']
+    ]],
+    ['Практика', [
+      ['mix','Микс','Если не знаешь, что выбрать, начни с «Микса». Он чередует перевод, произношение, аудирование и пропуски. Сложные слова попадаются чаще. В одном раунде каждое слово встречается один раз.'],
+      ['bolt','Блиц','За 60 секунд выбери как можно больше верных переводов. После ответа следующее слово появится само. Для старта нужны четыре разных перевода в словаре.'],
+      ['clock','Работа над ошибками','Переводи на русский слова, в которых ошибался. Чтобы убрать слово из этого списка, дай по нему два верных ответа подряд. Если ошибок нет, режим пока закрыт.'],
+      ['check','Выбор перевода','Прочитай английское слово и нажми на один из четырёх переводов. Проверь ответ и нажми «Дальше». Режим откроется, когда в словаре будет четыре разных перевода.'],
+      ['link','Найди пары','Нажми на английское слово и его перевод в любом порядке. Собери все пары в раунде. Играть можно и на экране «Сегодня».'],
+      ['sound',titles.listen,'Нажми «Послушать» и запиши услышанное по-английски. Если трудно разобрать слово, нажми «Медленнее». Для этого режима нужна поддержка озвучки на устройстве.'],
+      ['flip',titles.reverse,'Прочитай русский перевод, введи английское слово или выражение из карточки и нажми «Проверить».'],
+      ['gap',titles.gap,'Впиши пропущенное слово или выражение по-английски в нужной форме. В «Подсказке» есть перевод. Если режим закрыт, добавь в карточку пример с изучаемым словом.'],
+      ['mic','Произношение','Послушай образец, нажми «Произнести» и скажи слово вслух. Luma сравнит распознанный текст со словом. Если микрофон или распознавание недоступны, используй «Самопроверку» и оцени себя.'],
+      ['pencil',titles.write,'Введи русский перевод английского слова и нажми «Проверить». Если не получается вспомнить, нажми «Не знаю». Luma покажет ответ и засчитает ошибку.']
+    ]],
+    ['Прогресс', [
+      ['flame','Дневная цель и серия','Выбери цель в профиле. За день нужно правильно ответить на заданное число разных слов. Одно слово учитывается только раз в день, даже в разных режимах. Если слов меньше цели, достаточно пройти весь словарь.',
+        'Выполняй цель каждый день, чтобы продлить серию. Заморозка автоматически защитит один пропущенный день и восстановится через 7 дней.'],
+      ['sparkle','XP, уровни и комбо','За верный ответ получаешь 5 XP, за завершённый раунд ещё 10 XP. Каждые 100 XP открывают новый уровень. За 3, 5 и каждые 10 верных ответов подряд получаешь бонус. Ошибка сбрасывает комбо, но сохраняет прогресс дня.']
+    ]]
+  ];
+  showDialog('Как пользоваться Luma', `<div class="guide">
+    <p class="guide-intro">Чтобы вспомнить слова по расписанию, открой <b>«Сегодня» → «Повторение»</b>. Чтобы просто полистать словарь, выбери <b>«Практика» → «Карточки»</b>. Только «Повторение» меняет интервалы.</p>
+    ${sections.map(([title,items])=>`<section><h3>${title}</h3>
+      ${items.map(([icon,name,...steps])=>`<details>
+        <summary>${svg(icon,20)}<span>${name}</span>${svg('chevron',17)}</summary>
+        ${steps.map(text=>`<p>${text}</p>`).join('')}
+      </details>`).join('')}</section>`).join('')}
+  </div>`);
+  dialog.scrollTop = 0;
+}
+
+app.addEventListener('load', event => {
+  if (event.target.matches('.profile-photo')) event.target.classList.add('loaded');
+}, true);
+
+const alertTypes=[
+  ['streak','Серия','В 20:00, если серия есть, а цель ещё не выполнена'],
+  ['review','Повторение','В 12:00, если подошёл срок повторения'],
+  ['words','Новые слова','В 18:00, если в словаре появились карточки'],
+  ['news','Обновления','Новости Luma от владельца']
+];
+
+let writeAllowed=false;
+function needsWriteAccess(){
+  return !state.local && !writeAllowed && !telegram?.initDataUnsafe?.user?.allows_write_to_pm &&
+    telegram?.isVersionAtLeast?.('6.9') && telegram.requestWriteAccess;
+}
+async function grantWriteAccess(){
+  writeAllowed=await new Promise(resolve=>telegram.requestWriteAccess(resolve));
+  if(!writeAllowed) notice('Разреши боту отправлять сообщения, чтобы получать уведомления.');
+  return writeAllowed;
+}
+
+function notificationPanel(){
+  const n=state.notifications;
+  if(!n) return '';
+  return `${n.owner?`<button class="guide-link" data-action="owner" aria-haspopup="dialog">
+    <span class="source-icon">${svg('sparkle',22)}</span>
+    <span>Панель владельца<small>Аудитория и рассылки</small></span>${svg('chevron',18)}</button>`:''}
+    <section class="panel effect-settings alerts"><h2>Уведомления</h2>
+    ${state.local&&!n.localEnabled?'<small>Подписки доступны при входе через Telegram. Для проверки открой панель владельца.</small>':
+    `<small>${state.local?'Только тебе в Telegram по данным этого компьютера. Нажми «Старт» у бота. Luma должна быть запущена, а компьютер включён.':'Сообщения от бота по твоему местному времени.'}</small>
+    ${needsWriteAccess()?'<button data-action="allow-alerts">Разрешить боту писать в Telegram</button>':''}
+    ${alertTypes.filter(([key])=>!state.local||key!=='news').map(([key,label,hint])=>`<button data-action="subscription" data-value="${key}" role="switch" aria-checked="${n[key]}">
+      <b>${label}<small>${hint}</small></b><span aria-hidden="true"></span></button>`).join('')}`}</section>`;
+}
+
+async function subscription(control,key){
+  const enabled=!state.notifications[key];
+  control.disabled=true;
+  try {
+    if(enabled && needsWriteAccess() && !await grantWriteAccess()) return;
+    await post('/notifications',{key,enabled});
+    await load();
+  } finally {control.disabled=false;}
+}
+
+async function ownerPanel(){
+  const data=await api('/owner/stats');
+  if(screen!=='profile'||dialog.open) return;
+  showDialog('Панель владельца',`<div class="owner-panel">
+    <div class="metrics">${[[data.total,'Всего'],[data.active,'За сутки'],[data.weekly,'За 7 дней'],[data.monthly,'За 30 дней'],[data.subscribers,'Новости']].map(([n,label])=>`<div><b>${n}</b>${label}</div>`).join('')}</div>
+    <small>Уникальные аккаунты Telegram, открывавшие Luma. Локальный профиль не учитывается.</small>
+    <h3>Уведомления</h3>
+    <div class="filters">${alertTypes.map(([key,label],i)=>`<button data-action="template" data-value="${key}" aria-pressed="${!i}">${label}</button>`).join('')}</div>
+    <p class="preview"></p>
+    <textarea aria-label="Текст обновления" rows="4" maxlength="1500" placeholder="Что нового в Luma?" hidden></textarea>
+    <small>${data.canTest?'Тест придёт только тебе в Telegram. Сначала нажми «Старт» в чате со своим ботом.':'Для теста настрой ID владельца и токен бота.'}</small>
+    ${data.canTest?button('Отправить тест себе','send-test','arrow'):''}
+    ${state.local?'<small>В локальном режиме массовая отправка выключена.</small>':
+      `<div class="campaign" hidden><small>Получат только подписчики обновлений · ${data.subscribers}</small>
+        ${data.subscribers?button('Проверить рассылку','preview-news','pages','secondary'):''}</div>`}
+    <div role="status"></div>
+    ${data.history.length?`<h3>Последние рассылки</h3>${data.history.map(r=>`<article>${escape(r.message)}<small>${new Date(r.created).toLocaleString('ru-RU')} · Отправлено ${r.sent} из ${r.total} · Ошибок ${r.failed} · Отменено ${r.cancelled}</small></article>`).join('')}`:''}
+    </div>`);
+  dialog.scrollTop=0;
+  const panel=dialog.querySelector('.owner-panel');
+  const input=panel.querySelector('textarea'),preview=panel.querySelector('.preview'),status=panel.querySelector('[role=status]');
+  let kind='streak';
+  preview.textContent=data.templates[kind];
+  panel.onclick=async event=>{
+    const control=event.target.closest('button');
+    if(!control||control.disabled) return;
+    const action=control.dataset.action;
+    status.textContent='';
+    if(action==='template'){
+      kind=control.dataset.value;
+      panel.querySelectorAll('.filters button').forEach(b=>b.setAttribute('aria-pressed',String(b===control)));
+      preview.hidden=kind==='news';
+      preview.textContent=data.templates[kind]||'';
+      input.hidden=kind!=='news';
+      const campaign=panel.querySelector('.campaign');
+      if(campaign) campaign.hidden=kind!=='news';
+      return;
+    }
+    const text=input.value.trim();
+    if(kind==='news'&&!text) return input.focus();
+    if(action==='preview-news'&&kind==='news'){
+      panel.hidden=true;
+      const confirm=document.createElement('div');
+      confirm.className='owner-panel';
+      confirm.innerHTML=`<h3>Отправить подписчикам · ${data.subscribers}?</h3><p class="preview">✨ Обновление Luma\n\n${escape(text)}</p>
+        ${button('Отправить подписчикам','confirm-news','arrow')}${button('Назад','cancel-news','back','secondary')}<div role="status"></div>`;
+      dialog.append(confirm);
+      dialog.scrollTop=0;
+      confirm.onclick=async e=>{
+        const target=e.target.closest('button');
+        if(!target) return;
+        if(target.dataset.action==='cancel-news'){confirm.remove();panel.hidden=false;return;}
+        confirm.querySelectorAll('button').forEach(b=>b.disabled=true);
+        try {
+          const result=await post('/owner/broadcast',{text,confirmed:true,recipients:data.subscribers});
+          confirm.innerHTML=`<p class="preview">В очереди · ${result.queued}. Открой панель позже, чтобы проверить отправку.</p>`;
+        } catch(error){
+          confirm.querySelector('[role=status]').textContent=error.message;
+          confirm.querySelectorAll('button').forEach(b=>b.disabled=false);
+        }
+      };
+      return;
+    }
+    if(action==='send-test'){
+      control.disabled=true;
+      status.textContent='Отправляем…';
+      try {await post('/owner/test',{kind,text});status.textContent='Тест отправлен в твой Telegram.';}
+      catch(error){status.textContent=error.message;}
+      finally{control.disabled=false;}
+    }
+  };
+}
+
+function profile() {
+  const h = state.holst;
+  const connected = h?.connected || state.boards.length > 0;
+  const avatar = !state.local && state.user.photoUrl
+    ? `<img class="profile-photo" alt="" referrerpolicy="no-referrer" src="${escape(state.user.photoUrl)}">` : '';
+  const identity = state.local ? 'На этом компьютере' : escape(state.user.name) + ' · Telegram ID ' + escape(state.user.id);
+  return `<div class="settings">
+    <header class="identity"><span class="source-icon">${svg('profile',26)}${avatar}</span><div><h1>Мой профиль</h1><p>${identity}</p></div></header>
+    <div class="profile-jumps"><button class="button secondary" data-action="jump-stats">${svg('layers',17)}Статистика</button><button class="button secondary" data-action="jump-holst">${svg('link',17)}Holst</button></div>
+    <button class="guide-link" data-action="guide" aria-haspopup="dialog">
+      <span class="source-icon">${svg('pages',22)}</span>
+      <span>Как пользоваться Luma<small>Режимы, серия и XP</small></span>${svg('chevron',18)}
+    </button>
+    ${notificationPanel()}
+    ${levelPanel()}
+    ${goalPicker()}
+    ${statsPanel()}
+    <section class="panel effect-settings"><h2>Эффекты</h2>
+      ${[['sound','Звуки игры','sound'],['motion','Анимации','sparkle']].map(([key,label,icon]) =>
+        `<button type="button" role="switch" data-action="effect" data-value="${key}" aria-checked="${effects[key]}">
+          ${svg(icon,20)} ${label}<span aria-hidden="true"></span>
+        </button>`).join('')}
+      <small class="field-hint">Озвучка слов работает отдельно.</small>
+    </section>
+    <section class="panel connection"><h2>${svg('link',22)} ${connected ? 'Holst подключён' : h?.waiting ? 'Подтверди вход в Holst' : 'Подключить Holst'}</h2>
+      ${h ? holstPanel(h) : state.bridge ? `
+        <form data-form="board" class="form-stack"><label>Ссылка на доску<input type="url" name="url" placeholder="https://app.holst.so/board/…" maxlength="4096" required></label>
+        <div class="form-error"></div><button class="button primary">Добавить доску</button></form>
+        ${state.boards.map(boardRow).join('')}` : '<p class="field-hint">Подключение Holst отключено на сервере.</p>'}
+    </section>
+    <section class="panel"><h2>Тема</h2><div class="filters">
+    ${[['auto','Авто'],['light','Светлая'],['dark','Тёмная']].map(([id,name]) =>
+      `<button data-action="theme" data-value="${id}" aria-pressed="${theme === id}">${name}</button>`).join('')}</div></section>
+    </div>`;
+}
+
+function streakCard(streak) {
+  const caption = streak.todayDone ? 'Сегодняшняя практика засчитана.' : 'Отвечай правильно на разные слова в любой тренировке.';
+  const days = plural(streak.current, ['день', 'дня', 'дней']);
+  return `<section class="streak-card" aria-labelledby="streak-title">
+    <div class="streak-header" title="${caption}">
+      <span class="streak-flame ${streak.current ? 'is-lit' : ''}">${svg('flame', 30)}</span>
+      <div><h2 id="streak-title">Серия дней</h2><p><strong>${streak.current}</strong> ${days} подряд</p></div>
+      <button class="record" data-action="nav-profile" aria-label="Уровень ${state.progress.level}, открыть профиль"><b>Ур. ${state.progress.level}</b> · ${state.progress.xp} XP</button>
+    </div>
+    <ol class="week" aria-label="Практика за неделю">${streak.week.map((entry, index) => {
+      const date = weekDate.format(new Date(entry.day + 'T00:00:00Z'));
+      const status = entry.frozen ? 'заморозка серии' : entry.done ? 'практика засчитана' : entry.future ? 'предстоящий день' : 'без практики';
+      return `<li class="week-day ${entry.done ? 'done' : ''}" ${entry.today ? 'aria-current="date"' : ''}>
+        <span class="sr-only">${escape(date)}, ${status}</span>
+        <span aria-hidden="true">${weekdays[index]}</span>
+        <span class="day-mark" aria-hidden="true">${entry.frozen ? '❄' : entry.done ? svg('check', 17) : '<span></span>'}</span>
+      </li>`;
+    }).join('')}</ol>
+    <p class="sr-only">${caption}</p>
+    <div class="streak-details"><span>Рекорд · ${streak.best} ${plural(streak.best,['день','дня','дней'])}</span><span>❄ ${streak.freezeReady ? 'Заморозка готова' : 'Снова '+shortDate(streak.refill)}</span></div>
+  </section>`;
+}
+function dictionary() {
+  return `${heading('Словарь', 'Всего карточек — ' + formatCount(state.cards.length), button('Добавить слова', 'import', 'plus'))}
+    <div class="panel dictionary"><div class="dictionary-tools">
+      <label class="search">${svg('search', 19)}<input type="search" id="word-search" placeholder="Найти слово или перевод" aria-label="Найти слово или перевод" value="${escape(query)}"></label>
+      <div class="filters" aria-label="Фильтр словаря">${[['all', 'Все слова'], ['due', 'К повторению'], ['holst', 'Из Holst']].map(([key, title]) => `<button data-action="filter" data-value="${key}" aria-pressed="${key === filter}">${title}</button>`).join('')}</div>
+    </div><div id="word-list">${wordRows(visibleCards(), true)}</div></div>`;
+}
+
+const SpeechInput = window.SpeechRecognition || window.webkitSpeechRecognition;
+let listener;
+
+function stopListening() {
+  const pending = listener;
+  listener = undefined;
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pending.input?.abort();
+}
+
+function canRecord() {
+  return state.localSpeech && navigator.mediaDevices?.getUserMedia && window.MediaRecorder && window.OfflineAudioContext;
+}
+
+async function recordLocal() {
+  const current = round;
+  const pending = {phase:'permission'};
+  listener = pending;
+  window.speechSynthesis?.cancel();
+  current.voice = {};
+  render();
+  const active = () => listener === pending && round === current;
+  const release = () => pending.stream?.getTracks().forEach(track => track.stop());
+  pending.input = {abort:release};
+  const fail = error => {
+    if (!active()) return;
+    stopListening();
+    current.voice = {error};
+    render();
+  };
+  try {
+    pending.stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    if (!active()) return release();
+    const recorder = new MediaRecorder(pending.stream);
+    const chunks = [];
+    recorder.ondataavailable = event => chunks.push(event.data);
+    recorder.onerror = () => fail('Не удалось записать звук. Проверь микрофон.');
+    recorder.onstop = async () => {
+      release();
+      if (!active()) return;
+      clearTimeout(pending.timer);
+      pending.phase = 'processing';
+      render();
+      try {
+        const bytes = await new Blob(chunks,{type:recorder.mimeType}).arrayBuffer();
+        const context = new OfflineAudioContext(1,1,16000);
+        const buffer = await context.decodeAudioData(bytes);
+        if (!active()) return;
+        const samples = buffer.getChannelData(0).subarray(0,96000);
+        const pcm = new Int16Array(samples.length);
+        for (let i=0; i<pcm.length; i++) pcm[i] = Math.round(Math.max(-1,Math.min(1,samples[i]))*32767);
+        const audio = (await asDataUrl(new Blob([pcm]))).split(',')[1];
+        if (!active()) return;
+        const {text} = await post('/speech',{audio});
+        if (!active()) return;
+        if (!spokenForm(text)) return fail('Не удалось расслышать. Попробуй ещё раз.');
+        const term = current.cards[current.index].term;
+        current.voice = {heard:text,matched:spokenForm(text) === spokenForm(term)};
+        stopListening();
+        render();
+        cue(current.voice.matched ? 'right' : 'miss','.feedback');
+      } catch (e) {
+        fail(e instanceof Error && !e.name.includes('Encoding') ? e.message : 'Не удалось прочитать запись. Попробуй ещё раз.');
+      }
+    };
+    recorder.start();
+    pending.phase = 'recording';
+    pending.done = () => {
+      if (recorder.state === 'recording') recorder.stop();
+    };
+    pending.timer = setTimeout(pending.done,5000);
+    render();
+  } catch (e) {
+    fail(e.name === 'NotAllowedError' ? 'Разреши доступ к микрофону в настройках браузера.' : 'Микрофон недоступен. Попробуй самопроверку.');
+  }
+}
+
+function speakingRound() {
+  const card = round.cards[round.index];
+  const { heard, matched, error, manual } = round.voice || {};
+  const listening = Boolean(listener);
+  const local = canRecord();
+  const self = manual || (!local && !SpeechInput);
+  const status = {permission:'Разреши доступ к микрофону…',recording:'Слушаю… До 5 секунд.',processing:'Распознаю на компьютере…'}[listener?.phase] || 'Слушаю…';
+  const next = round.index + 1 === round.cards.length ? 'К результатам' : 'Дальше';
+  return `<div class="lesson voice">
+    <header><h1>Произношение</h1><strong>${round.index+1} из ${round.cards.length}</strong></header>
+    <progress value="${round.index+1}" max="${round.cards.length}"></progress>
+    <section class="panel">
+      <span class="flash-label">ПРОИЗНЕСИ ВСЛУХ</span>
+      <h2 lang="en">${escape(card.term)}</h2>
+      <p class="ipa">${escape(card.ipa)}</p>
+      <p>${escape(card.translation)}</p>
+      ${!listening && window.speechSynthesis ? `<button class="button secondary" data-action="speak" data-id="${card.id}">${svg('sound',18)} Послушать</button>` : ''}
+      <div role="status">
+        ${error ? `<p class="field-hint">${escape(error)}</p>` : ''}
+        ${heard ? `<div class="feedback ${matched ? 'is-right' : 'is-wrong'}">${matched ? 'Совпало!' : 'Не совпало.'} Распознано «${escape(heard)}»</div>` : ''}
+        ${self ? '<p class="field-hint">Самопроверка. Произнеси слово и оцени, как получилось.</p>' :
+          listening ? `<p>${status}</p>` : !heard && !error && local ? '<p class="field-hint">Запись до 5 секунд. Распознавание на этом компьютере, без сохранения аудио.</p>' : !heard && !error ? '<p class="field-hint">Сравним распознанный текст со словом. Браузер может отправить звук в свой сервис распознавания.</p>' : ''}
+      </div>
+    </section>
+    <div class="voice-actions">
+      ${self ? button('Нужно повторить','voice-miss','close','secondary') + button('Получилось','voice-pass','check') :
+        listening ? (listener.phase === 'recording' ? button('Готово','voice-done','check') : '') + button('Отменить','voice-stop','close','secondary') :
+        button(heard || error ? 'Ещё попытка' : 'Произнести','voice-start','mic',heard ? 'secondary' : 'primary') +
+        (heard ? button(next,'voice-next','arrow') : button('Самопроверка','voice-self',null,'secondary'))}
+      ${self && (local || SpeechInput) ? button('Вернуть микрофон','voice-auto','mic','secondary') : ''}
+    </div>
+    ${button('Выйти','finish','back','exit-round')}
+  </div>`;
+}
+
+const spokenForm = text => text.toLowerCase().replace(/['’]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+
+function listen() {
+  if (listener) return;
+  silence();
+  if (canRecord()) return recordLocal();
+  window.speechSynthesis?.cancel();
+  const current = round;
+  const term = spokenForm(current.cards[current.index].term);
+  const attempt = {};
+  listener = attempt;
+  current.voice = {};
+  const finish = voice => {
+    if (listener !== attempt || current !== round) return;
+    stopListening();
+    current.voice = voice;
+    render();
+    if (voice.heard) cue(voice.matched ? 'right' : 'miss','.feedback');
+  };
+  const silent = 'Не удалось расслышать. Попробуй ещё раз.';
+  try {
+    const input = attempt.input = new SpeechInput();
+    input.lang = 'en-GB';
+    input.continuous = false;
+    input.interimResults = false;
+    input.onresult = event => {
+      const heard = event.results[0][0].transcript.trim();
+      finish(heard ? {heard, matched:Boolean(term) && spokenForm(heard) === term} : {error:silent});
+    };
+    input.onerror = event => finish({error:({
+      'not-allowed':'Разреши доступ к микрофону в настройках браузера.',
+      'service-not-allowed':'Браузер не разрешил распознавание речи.',
+      'audio-capture':'Микрофон недоступен. Проверь подключение.',
+      'network':'Сервис браузера недоступен. Попробуй самопроверку.',
+      'no-speech':silent,
+    })[event.error] || 'Не удалось распознать речь. Попробуй самопроверку.'});
+    input.onend = () => finish({error:silent});
+    attempt.timer = setTimeout(() => finish({error:silent}), 20000);
+    input.start();
+    render();
+  } catch {
+    finish({error:'Не удалось включить микрофон. Попробуй самопроверку.'});
+  }
+}
+
+function pauseVoice() {
+  if (!['voice','listen','cards','browse'].includes(round?.mode)) return;
+  stopListening();
+  window.speechSynthesis?.cancel();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && listener) { pauseVoice(); render(); }
+});
+window.addEventListener('pagehide', pauseVoice);
+
+const titles = {write:'Письменный перевод',reverse:'Обратный перевод',listen:'Аудирование',gap:'Пропущенное слово'};
+const audioAvailable = () => Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
+
+function newRun(size) {
+  return {size,id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),step:0};
+}
+function runResult(current,result) {
+  current.run.step++;
+  current.xp = (current.xp || 0)+result.reward.gained;
+}
+
+function choiceView() {
+  const {cards,index,blitz,feedback,answer} = round;
+  const card = cards[index];
+  round.options ??= choices(card,state.cards);
+  return `<section class="lesson quiz">
+    <header><h1>${blitz?'Блиц':'Выбор перевода'}</h1>
+      <strong>${blitz ? `<span id="clock">${Math.max(0,Math.ceil((round.end-Date.now())/1000))}</span> с · ✓ ${round.correct}` : `${index+1} из ${cards.length}`}</strong></header>
+    <progress max="${blitz?60000:cards.length}" value="${blitz?Math.max(0,round.end-Date.now()):index+1}"></progress>
+    <div class="panel"><span class="flash-label">ВЫБЕРИ ПЕРЕВОД</span><h2>${escape(card.term)}</h2></div>
+    <div class="options">${round.options.map((text,i)=>{
+      const right = text===card.translation;
+      return `<button class="button secondary ${feedback ? right?'is-right':answer===text?'is-wrong':'' : ''}" data-action="pick-option" data-value="${i}" ${feedback || round.busy ? 'disabled':''}>
+        ${feedback && (right || text===answer) ? svg(right?'check':'close',18):''}${escape(text)}</button>`;
+    }).join('')}</div>
+    ${feedback && !blitz ? button(index+1===cards.length?'К результатам':'Дальше','next','arrow'):''}
+    ${button('Выйти','finish','back','exit-round')}</section>`;
+}
+
+async function pickOption(i) {
+  const current = round;
+  if (current.busy || current.feedback || current.ending || (current.blitz && Date.now()>=current.end)) return;
+  const card = current.cards[current.index];
+  current.busy = true;
+  document.querySelectorAll('.options button').forEach(b=>b.disabled=true);
+  try {
+    const answer = current.options[i];
+    const result = await post('/review',{cardId:card.id,choice:answer,run:current.run,blitz:current.blitz});
+    updateCard(card,result);
+    if (round !== current) return;
+    runResult(current,result);
+    current.answer = answer;
+    current.feedback = result;
+    if (result.correct) current.correct++;
+    render();
+    cue(result.newStudyDay?'goal':result.correct?'right':'miss',result.correct?'.options .is-right':'.options .is-wrong');
+    showReward(result,result.correct);
+    if (current.blitz) setTimeout(()=>{
+      if (round !== current || current.ending || Date.now()>=current.end) return;
+      if (current.index+1===current.cards.length) {
+        const batch = shuffle([...state.cards]);
+        if (batch[0].id===card.id) batch.push(batch.shift());
+        current.cards.push(...batch);
+      }
+      current.index++;
+      current.options = current.feedback = null;
+      render();
+    },result.correct?260:550);
+  } catch (e) {
+    if (round===current && (!current.blitz || Date.now()<current.end)) notice(e.message);
+  } finally {
+    current.busy=false;
+    if (round===current && !current.feedback) render();
+  }
+}
+
+async function startBlitz(control) {
+  control.disabled=true;
+  const start = Date.now();
+  const {id,remaining}=await post('/blitz/start',{});
+  if (screen!=='practice' || round) return;
+  const current = round = {mode:'choice',blitz:true,cards:shuffle([...state.cards]),index:0,correct:0,
+    end:Math.round((start+Date.now())/2)+remaining,run:{id,size:0,step:0},xp:0};
+  navigate('practice',true);
+  enterTask();
+  const tick=async()=>{
+    if (round!==current) return;
+    const left = Math.max(0,current.end-Date.now());
+    const clock = app.querySelector('#clock');
+    if (clock) {
+      clock.textContent=Math.ceil(left/1000);
+      clock.closest('.quiz').querySelector('progress').value=left;
+    }
+    if (left>0 || current.busy) return setTimeout(tick,100);
+    current.ending=true;
+    document.querySelectorAll('.options button').forEach(b=>b.disabled=true);
+    try {
+      const result=await post('/blitz/finish',{id});
+      if (round!==current) return;
+      if (result.remaining) return setTimeout(tick,result.remaining+20);
+      if (result.reward) {
+        current.xp+=result.reward.gained;
+        Object.assign(state.progress,result.reward);
+      }
+      current.correct=result.correct;
+      current.cards.length=current.index=result.attempts;
+      current.mode='done';
+      render();
+      if (current.correct) cue('win','.result');
+    } catch (error) {
+      if (round !== current) return;
+      current.retries = (current.retries || 0)+1;
+      if (current.retries < 3) {
+        notice('Сохраняем результат…');
+        setTimeout(tick,2000);
+      } else {
+        current.cards.length=current.index=current.run.step;
+        current.mode='done';
+        render();
+        notice('Результат на устройстве. Не удалось подтвердить бонус за финиш.');
+      }
+    }
+  };
+  tick();
+}
+
+function updateCard(card,result) {
+  state.streak=result.streak;
+  card.due=result.due;
+  card.stage=result.stage;
+  card.correct_streak=result.correct_streak;
+  card.attempts++;
+  if (result.correct) card.correct++;
+}
+
+function practice() {
+  if (!round) {
+    const any = state.cards.length > 0;
+    const examples = state.cards.some(gapFor);
+    const four = any && choices(state.cards[0],state.cards).length === 4;
+    const mistakes = state.cards.filter(needsPractice).length;
+    return `${heading('Практика', any ? goalText() + '. Каждое слово засчитывается один раз в день.' : 'Выбери тренировку на сегодня.')}
+      <div class="mode-grid">
+      ${mode('mix','Микс',`До ${state.streak.target} заданий. Сложные слова встречаются чаще.`,'review-mix',any)}
+      ${mode('bolt','Блиц',four?'Выбери как можно больше переводов за 60 секунд.':'Нужно 4 разных перевода.','review-blitz',four)}
+      ${mode('clock','Работа над ошибками',mistakes?`На повторении — ${mistakes}. Дай два верных ответа подряд на каждое слово.`:'Пока нет ошибок для повторения.','review-errors',mistakes)}
+      ${mode('check','Выбор перевода',four?'Выбери один из четырёх вариантов.':'Нужно 4 разных перевода.','review-choice',four)}
+      ${mode('link','Найди пары','Соедини английские слова с переводами.','review-pairs',any)}
+      ${mode('layers','Карточки','Листай весь словарь без оценок и расписания.','browse',any)}
+      ${mode('sound',titles.listen,audioAvailable() ? 'Запиши по-английски то, что услышишь.' : 'Здесь недоступна озвучка.','review-listen',any && audioAvailable())}
+      ${mode('flip',titles.reverse,'Переведи с русского на английский.','review-reverse',any)}
+      ${mode('gap',titles.gap,examples ? 'Вставь слово или выражение в предложение.' : 'Добавь в словарь пример с изучаемым словом.','review-gap',examples)}
+      ${mode('mic','Произношение','Послушай образец и произнеси вслух.','review-voice',any)}
+      ${mode('pencil',titles.write,'Напиши перевод на русском.','review-write',any)}
+      </div>${!any ? empty('Пока нет слов для тренировки', 'Импортируй слова или добавь их вручную.', button('Добавить слова', 'import', 'plus')) : ''}`;
+  }
+  if (round.mode === 'pairs') {
+    return `<div class="dashboard pairs-practice">
+      ${pairGame()}
+      <p class="field-hint" role="status">${goalText()}</p>
+      ${button('К тренировкам','finish','back','secondary')}
+    </div>`;
+  }
+  if (round.index >= round.cards.length) {
+    return `${heading(round.interval ? 'Повторение' : round.mix ? 'Микс' : 'Практика', goalText())}<div class="panel result">${panda(round.correct>0)}<h2>${round.blitz?'Время вышло!':'Тренировка завершена'}</h2><p class="earned">+${round.xp} XP · Уровень ${state.progress.level}</p><p>Правильных ответов: <strong>${round.correct} из ${round.cards.length}</strong></p>${round.interval && state.cards.some(due) ? button('Продолжить повторение','review-due','arrow') : ''}
+      ${button(round.interval ? 'На главную' : 'К тренировкам', 'finish', 'arrow',round.interval && state.cards.some(due) ? 'secondary' : 'primary')}</div>`;
+  }
+  if (round.mode==='choice') return choiceView();
+  const task = round.mode === 'voice' ? speakingRound() : ['cards','browse'].includes(round.mode) ? reviewRound() : writtenRound();
+  return (round.mix || round.errors ? `<div class="mix-caption">${round.errors?'Работа над ошибками':'Микс'}</div>` : '') + task;
+}
+
+function writtenRound() {
+  const {mode,index,cards,feedback,answer} = round;
+  const card = cards[index];
+  const instructions = {write:'Переведи на русский',reverse:'Переведи на английский',listen:'Запиши услышанное',gap:'Вставь пропуск в нужной форме'};
+  const prompt = mode === 'gap' ? gapFor(card).prompt : mode === 'reverse' ? card.translation : card.term;
+  const placeholder = mode === 'write' ? 'Ответ на русском' : 'Ответ на английском';
+  return `<div class="lesson written">
+    <header><h1>${titles[mode]}</h1><strong>${index+1} из ${cards.length}</strong></header>
+    <progress max="${cards.length}" value="${index+1}"></progress>
+    <div class="panel flashcard"><span class="flash-label">${instructions[mode]}</span>
+    ${mode === 'listen' ? `<div class="play-actions">
+      <button class="button secondary" data-action="speak" data-id="${card.id}">${svg('sound')} Послушать</button>
+      <button class="button secondary" data-action="speak" data-value="slow" data-id="${card.id}">Медленнее</button></div>`
+      : `<h2 class="${mode === 'gap' ? 'sentence' : ''}">${escape(prompt)}</h2>`}
+    ${mode === 'write' ? `<p class="ipa">${escape(card.ipa)}</p>` : ''}
+    ${mode === 'gap' && !feedback ? `<details><summary>Подсказка</summary>${escape(card.translation)}</details>` : ''}
+    <form id="answer-form"><label class="sr-only" for="answer">${placeholder}</label>
+    <input id="answer" name="answer" placeholder="${placeholder}" maxlength="240" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required ${feedback ? 'disabled' : ''} value="${escape(answer)}">
+    ${feedback ? `<div role="status" class="feedback ${feedback.correct ? 'is-right' : 'is-wrong'}">${feedback.correct ? 'Правильно!' : 'Верный ответ'} <strong>${escape(feedback.expected)}</strong>${mode !== 'write' ? ' — '+escape(card.translation) : ''}</div>${button(index+1 === cards.length ? 'К результатам' : 'Дальше', 'next', 'arrow')}`
+      : '<button class="button primary">Проверить</button><button type="button" class="button secondary" data-action="skip-answer">Не знаю</button>'}</form></div>
+    ${button('Выйти','finish','back','exit-round')}</div>`;
+}
+
+function mode(icon, title, copy, action, enabled) {
+  return `<button class="panel exercise" data-action="${action}" ${enabled ? '' : 'disabled'}>
+    <span class="source-icon">${svg(icon,22)}</span><span><strong>${title}</strong><small>${copy}</small></span>${svg('chevron',18)}</button>`;
+}
+
+const pages = { home, dictionary, practice, profile };
+function render() {
+  if (!state) return;
+  const n = state.streak.current;
+  app.innerHTML = `<div class="shell">
+    <aside class="sidebar">
+    <button class="brand" data-action="nav-home"><img src="/favicon.svg" width="36" alt="">Luma</button>
+    <button class="streak-link" data-action="nav-home" aria-label="Серия — ${n} ${plural(n,['день','дня','дней'])}. Открыть серию на главной">${svg('flame',36)} ${n} ${plural(n,['день','дня','дней'])}</button>
+    <button class="quick-add" data-action="import" aria-label="Добавить слова">${svg('plus',22)}</button>
+    <nav aria-label="Разделы">${tabs.map(([id, title, icon]) => `<button class="nav-item ${screen === id ? 'active' : ''}" ${screen === id ? 'aria-current="page"' : ''} data-action="nav-${id}">${svg(icon, 20)}<span>${title}</span></button>`).join('')}</nav></aside>
+    <main class="content">${pages[screen]()}</main>
+  </div>`;
+  updateCodeTimer();
+}
+function navigate(name, startingRound = false) {
+  if (!pages[name]) return;
+  if (!startingRound && (name !== screen || round?.interval || round?.mode==='browse')) { pauseVoice(); round = undefined; }
+  clearMotion();
+  screen = name;
+  render();
+  window.scrollTo(0, 0);
+}
+function showDialog(title, body) {
+  const wasOpen = dialog.open;
+  dialog.innerHTML = `<div class="dialog-header"><h2 id="dialog-title">${title}</h2><button type="button" class="icon-button" data-action="close" aria-label="Закрыть">${svg('close')}</button></div>${body}`;
+  if (!wasOpen) dialog.showModal();
+}
+
+function importDialog() {
+  const kinds = [['image', 'Фото'], ['text', 'Список'], ['manual', 'Вручную']];
+  if (importType === 'manual') {
+    wordDialog(null, 'Добавить слова');
+    return;
+  }
+  showDialog('Добавить слова', `<div class="filters modal-tabs">${importTabs(kinds)}</div>
+    <form class="form-stack" data-form="import">
+      <p class="field-hint">${importType === 'image' ? 'DeepSeek выделит жирные слова и сохранит карточки с переводом.' : 'Вставь английские слова, выражения или заметки с выделенной лексикой.'}</p>
+      ${importType === 'image' ? `<label for="photo" class="drop-zone">${svg('photo', 26)}<strong id="photo-name">${escape(selectedPhoto?.name || 'Выбрать фото')}</strong><small>JPG, PNG, WebP или GIF · до 5 МБ</small></label><input class="sr-only" id="photo" type="file" accept="image/jpeg,image/png,image/webp,image/gif">`
+      : '<label><span class="sr-only">Список слов</span><textarea name="notes" maxlength="8000" required placeholder="Каждое слово с новой строки"></textarea></label>'}
+      ${state.imageAnalysis ? '' : `<p class="field-hint">Для распознавания нужен ключ DeepSeek. Слова можно добавить вручную.</p>`}
+      <div class="form-error"></div><button class="button primary" ${state.imageAnalysis ? '' : 'disabled'}>${svg('sparkle', 19)} Распознать и добавить</button>
+    </form>`);
+}
+function importTabs(kinds = [['image', 'Фото'], ['text', 'Список'], ['manual', 'Вручную']]) {
+  return kinds.map(([key, label]) => `<button type="button" data-action="import-tab" data-value="${key}" aria-pressed="${key === importType}">${label}</button>`).join('');
+}
+function wordDialog(card, title = 'Редактировать слово') {
+  showDialog(title, `${card ? '' : `<div class="filters modal-tabs">${importTabs()}</div>`}
+    <form class="form-stack" data-form="card" data-id="${card?.id ?? ''}">
+      <label>Слово или выражение<input name="term" value="${escape(card?.term)}" required maxlength="100" placeholder="На английском"></label>
+      <label>Перевод<input name="translation" value="${escape(card?.translation)}" required maxlength="200" placeholder="На русском"></label>
+      <label class="checkbox"><input name="phrasal" type="checkbox" ${card?.phrasal ? 'checked' : ''}> Фразовый глагол</label>
+      <label>Транскрипция<input name="ipa" value="${escape(card?.ipa)}" maxlength="80" placeholder="Необязательно"></label>
+      <label>Пример<textarea name="example" maxlength="320" placeholder="Предложение на английском">${escape(card?.example)}</textarea></label>
+      <div class="form-error"></div><button class="button primary">Сохранить слово</button>
+    </form>`);
+}
+function begin(mode, cards) {
+  const tasks = mode === 'cards' ? cards.map(card => ({mode,card})) :
+    exercises(cards,mode === 'errors' ? 'write' : mode,audioAvailable(),state.streak.target);
+  cards = tasks.map(t => t.card);
+  if (!cards.length) { notice('Нет слов для тренировки.'); return; }
+  round = { interval:mode==='cards',run:newRun(cards.length), xp:0, errors:mode==='errors', mode:tasks[0].mode, mix:mode === 'mix', tasks, marks: [], cards, index: 0, correct: 0, revealed: false, hinted: false, answer: '', feedback: null };
+  navigate(round.interval ? 'home' : 'practice', true);
+  enterTask();
+}
+async function grade(value) {
+  unlockAudio();
+  const current = round;
+  const card = current.cards[current.index];
+  const result = await post('/review', { cardId: card.id, run:current.run, ...value });
+  updateCard(card,result);
+  if (current !== round) return;
+  runResult(current,result);
+  showReward(result,result.correct);
+  if (result.correct) round.correct++;
+  if ('answer' in value || value.skipped) {
+    round.answer = value.answer || '';
+    round.feedback = result;
+    render();
+    cue(result.newStudyDay ? 'goal' : result.correct ? 'right' : 'miss','.feedback');
+  } else {
+    if (round.mode === 'cards') {
+      round.marks[round.index] = result.correct ? 'remembered' : 'retry';
+      if (!result.correct) {
+        round.feedback = result;
+        const lesson = document.querySelector('.lesson');
+        lesson.querySelector('.turn').disabled = false;
+        lesson.querySelector('.segments .filled').className = 'retry';
+        lesson.querySelector('.actions').innerHTML = reviewActions();
+        lesson.querySelector('[data-action="next"]').focus({preventScroll:true});
+        cue('miss',`.segments i:nth-child(${round.index+1})`);
+        return;
+      }
+
+    }
+    const alreadyHeard = Boolean(round.voice?.heard);
+    moveNext(result.newStudyDay ? 'goal' : alreadyHeard ? null : result.correct ? 'right' : 'miss');
+  }
+}
+function moveNext(sound = null) {
+  pauseVoice();
+  round.options = undefined;
+  round.voice = undefined;
+  round.index++;
+  round.mode = round.tasks[round.index]?.mode;
+  round.revealed = false;
+  round.hinted = false;
+  round.answer = '';
+  round.feedback = null;
+  render();
+  const complete = round.index === round.cards.length;
+  if (complete && round.correct && sound !== 'goal' && sound !== 'miss') cue('win','.result');
+  else {
+    enterTask();
+    if (sound) cue(sound);
+  }
+}
+function asDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+document.addEventListener('click', async event => {
+  const control = event.target.closest('button[data-action]');
+  if (!control || control.disabled) return;
+  const { action, value } = control.dataset;
+  const cardId = Number(control.dataset.id);
+  try {
+    if (action.startsWith('nav-')) return navigate(action.slice(4));
+    if (action === 'owner') return await ownerPanel();
+    if (action === 'allow-alerts') {
+      control.disabled=true;
+      try { if(await grantWriteAccess()) render(); }
+      finally { control.disabled=false; }
+      return;
+    }
+    if (action === 'subscription') return await subscription(control,value);
+    if (action === 'guide') return openGuide();
+    if (action === 'jump-stats' || action === 'jump-holst') {
+      document.querySelector(action === 'jump-stats' ? '.stats' : '.connection').scrollIntoView({block:'start'});
+      return;
+    }
+    if (action === 'activity') {
+      document.querySelector('#day-info').textContent=value;
+      return;
+    }
+    if (action === 'pick-option') { unlockAudio(); return pickOption(Number(value)); }
+    if (action === 'review-blitz') { unlockAudio(); return await startBlitz(control); }
+    if (action === 'review-choice') return begin('choice',state.cards);
+    if (action === 'review-errors') return begin('errors',state.cards.filter(needsPractice));
+    if (action === 'effect') {
+      toggleEffect(value);
+      control.setAttribute('aria-checked',String(effects[value]));
+      return;
+    }
+    if (/^(pair|voice-|home-reveal|hint|next|goal)/.test(action)) unlockAudio();
+    if (action === 'goal') {
+      if (state.streak.target === Number(value)) return;
+      const options = control.parentElement.querySelectorAll('button');
+      options.forEach(b => b.disabled = true);
+      try {
+        const result = await post('/goal',{target:Number(value)});
+        stateRequest++;
+        state.streak = result.streak;
+        if (screen === 'profile') document.querySelector('.goal-picker').outerHTML = goalPicker();
+        if (result.newStudyDay) cue('goal');
+        notice(result.newStudyDay ? 'Цель достигнута! День засчитан.' : `Цель сохранена · ${value} слов в день`);
+      } finally { options.forEach(b => b.disabled = false); }
+      return;
+    }
+    if (action === 'theme') {
+      theme = value;
+      try { localStorage.setItem('luma-theme', theme); } catch { /* Session only */ }
+      applyTheme();
+      document.querySelectorAll('[data-action="theme"]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.value === theme)));
+      return;
+    }
+    if (action === 'holst-all') return importAllDialog(state.holst.boards.find(b => b.id === value));
+    if (action === 'holst-pick') return pickFrame(state.holst.boards.find(b => b.id === value));
+    if (action.startsWith('holst-')) {
+      if (action === 'holst-logout' && state.holst.connected && !confirm('Удалить сессию Holst и привязки досок? Слова сохранятся.')) return;
+      if (action === 'holst-remove' && !confirm('Отключить доску? Слова сохранятся.')) return;
+      control.disabled = true;
+      await post('/personal-holst/' + action.slice(6), { id:value });
+      await load();
+      if (action === 'holst-sync') notice('Синхронизация запущена. Приложение можно закрыть.');
+      return;
+    }
+    if (action === 'remove') {
+      if (!confirm('Отключить доску? Слова сохранятся.')) return;
+      control.disabled = true;
+      await post('/boards/remove', { id: value });
+      return await load();
+    }
+    if (action === 'pair') return await pickPair(cardId, value);
+    if (action === 'pair-next') { game = newGame(); render(); return enterTask(); }
+    if (action === 'home-reveal' || action === 'hint') {
+      const card = document.querySelector('.study-card');
+      if (card.querySelector('.turn').disabled) return;
+      if (action === 'hint' && !round.hinted && round.cards[round.index].example?.trim()) {
+        cue('hint');
+        round.hinted = true;
+        card.querySelector('.hint-area').innerHTML = reviewHint();
+        if (event.detail === 0) card.querySelector('.hint-button').focus({preventScroll:true});
+        return;
+      }
+      cue('flip');
+      turnCard(card, !round.revealed);
+      if (event.detail === 0) card.querySelector('.turn').focus({preventScroll:true});
+      return;
+    }
+    if (action === 'reload') return location.reload();
+    if (action === 'close') return dialog.close();
+    if (action === 'manual') { importType = 'manual'; return wordDialog(null, 'Добавить слово'); }
+    if (action === 'import') { importType = state.imageAnalysis ? 'image' : 'manual'; selectedPhoto = undefined; return importDialog(); }
+    if (action === 'import-tab') { importType = value; return importDialog(); }
+    if (action === 'delete-card') {
+      const card = state.cards.find(c => c.id === cardId);
+      return showDialog('Удалить карточку?', `<form class="form-stack" data-form="delete-card" data-id="${card.id}">
+        <p class="delete-term"><strong>${escape(card.term)}</strong> — ${escape(card.translation)}</p>
+        <p class="field-hint">Карточка и её прогресс повторений удалятся из словаря. Серия дней сохранится.</p>
+        <div class="form-error"></div>
+        <div class="delete-actions"><button type="button" data-action="close" class="button secondary">Отмена</button>
+        <button class="button danger">Удалить</button></div>
+      </form>`);
+    }
+    if (action === 'edit') return wordDialog(state.cards.find(card => card.id === cardId));
+    if (action === 'filter') { filter = value; return render(); }
+    if (action === 'next') return moveNext();
+    if (action === 'finish') { pauseVoice(); round = undefined; render(); await load(); return; }
+    if (action === 'review-pairs') {
+      round = {mode:'pairs'};
+      navigate('practice',true);
+      return enterTask();
+    }
+    if (action === 'browse') {
+      round = {mode:'browse',cards:[...state.cards],index:0,revealed:false,hinted:false};
+      navigate('practice',true);
+      return enterTask();
+    }
+    if (action === 'browse-next') return browseStep(1);
+    if (action === 'browse-prev') return browseStep(-1);
+    if (action === 'browse-first') return browseStep(-round.index);
+    if (action === 'review-due') return begin('cards',state.cards.filter(due)
+      .sort((a,b)=>(a.due || Infinity)-(b.due || Infinity)).slice(0,12));
+    if (['review-mix','review-listen','review-reverse','review-gap','review-voice','review-write'].includes(action))
+      return begin(action.slice(7),state.cards);
+    if (action === 'skip-answer') {
+      const form = control.form;
+      if (form.querySelector('.primary').disabled) return;
+      form.querySelectorAll('button').forEach(b => b.disabled = true);
+      try { await grade({remembered:false,skipped:true,mode:round.mode}); }
+      finally { form.querySelectorAll('button').forEach(b => b.disabled = false); }
+      return;
+    }
+    if (action.startsWith('voice-') && round?.mode === 'voice') {
+      if (round.saving) return;
+      if (action === 'voice-done') return listener?.done?.();
+      if (action === 'voice-start') return listen();
+      if (['voice-stop','voice-self','voice-auto'].includes(action)) {
+        pauseVoice();
+        round.voice = {manual:action === 'voice-self'};
+        return render();
+      }
+      const current = round;
+      current.saving = true;
+      control.parentElement.querySelectorAll('button').forEach(b => b.disabled = true);
+      try {
+        await grade({remembered:action === 'voice-next' ? current.voice.matched : action === 'voice-pass'});
+      } catch (error) { render(); throw error; }
+      finally { current.saving = false; }
+      return;
+    }
+    if (action === 'right' || action === 'wrong') {
+      const card = document.querySelector('.study-card');
+      if (round.feedback || card.querySelector('.turn').disabled) return;
+      if (action === 'wrong') turnCard(card, true);
+      card.querySelector('.turn').disabled = true;
+      control.parentElement.querySelectorAll('button').forEach(button => button.disabled = true);
+      try { await grade({ mode:'interval', remembered: action === 'right' }); }
+      catch (error) { render(); throw error; }
+      return;
+    }
+    if (action === 'speak') {
+      silence();
+      if (!window.speechSynthesis) { notice('Озвучивание недоступно на этом устройстве.'); return; }
+      const speech = new SpeechSynthesisUtterance(state.cards.find(card => card.id === cardId).term);
+      speech.lang = 'en-GB';
+      speech.rate = value === 'slow' ? 0.65 : 1;
+      speech.onerror = e => {
+        if (!['canceled','interrupted'].includes(e.error)) notice('Озвучка недоступна. Проверь голос английского языка на устройстве.');
+      };
+      speechSynthesis.cancel();
+      speechSynthesis.speak(speech);
+    }
+  } catch (error) {
+    control.disabled = false;
+    notice(error.message);
+  }
+});
+
+document.addEventListener('input', event => {
+  if (event.target.id === 'word-search') {
+    query = event.target.value;
+    document.querySelector('#word-list').innerHTML = wordRows(visibleCards(), true);
+  }
+});
+document.addEventListener('change', async ({target}) => {
+  const id = target.dataset.nearby;
+  if (!id) return;
+  target.disabled = true;
+  try {
+    await post('/personal-holst/nearby',{id,enabled:target.checked});
+    await load();
+  } catch (error) {
+    target.checked = !target.checked;
+    notice(error.message);
+  } finally { target.disabled = false; }
+});
+dialog.addEventListener('change', event => {
+  if (event.target.id !== 'photo') return;
+  selectedPhoto = event.target.files[0];
+  dialog.querySelector('#photo-name').textContent = selectedPhoto?.name || 'Выбрать фото';
+});
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  const type = form.dataset.form || (form.id === 'answer-form' ? 'answer' : '');
+  if (!type) return;
+  event.preventDefault();
+  const submit = form.querySelector('button:not([type=button])');
+  if (!submit || submit.disabled) return;
+  const values = new FormData(form);
+  const fields = Object.fromEntries(values);
+  const errorBox = form.querySelector('.form-error');
+  submit.disabled = true;
+  if (type === 'holst-start') submit.dataset.sending = 'true';
+  if (errorBox) errorBox.innerHTML = '';
+  try {
+    if (type === 'answer') { await grade({ answer: fields.answer, mode:round.mode }); return; }
+    if (type === 'import') {
+      const kind = importType;
+      if (kind === 'image' && (!selectedPhoto || selectedPhoto.size > 5_242_880)) throw new Error('Выбери фото до 5 МБ.');
+      const original = submit.textContent;
+      submit.textContent = 'Распознаём…';
+      let result;
+      try {
+        result = await post('/import', { type: kind, value: kind === 'image' ? await asDataUrl(selectedPhoto) : fields.notes });
+      } finally { submit.textContent = original; }
+      if (!result.found) throw new Error(kind === 'image' ? 'Жирные слова не найдены. Попробуй более чёткое фото.' : 'Слова для карточек не найдены.');
+      selectedPhoto = undefined;
+      notice(result.added ? `Добавлено: ${result.added} ${plural(result.added, ['слово', 'слова', 'слов'])}.` : 'Эти слова уже есть в словаре.');
+      round = undefined;
+      screen = 'dictionary';
+      filter = 'all';
+      query = '';
+    }
+    if (type === 'delete-card') {
+      await api('/cards/' + form.dataset.id, {method:'DELETE'});
+      notice('Карточка удалена.');
+    }
+    if (type === 'card') {
+      fields.phrasal = fields.phrasal === 'on';
+      if (form.dataset.id) await api(`/cards/${form.dataset.id}`, { method: 'PATCH', body: JSON.stringify(fields) });
+      else await post('/cards', fields);
+      notice('Слово сохранено.');
+    }
+    if (type === 'import-all') {
+      await post('/personal-holst/all', {id:form.dataset.id, confirmed:true});
+      notice('Импорт запущен. Приложение можно закрыть.');
+    }
+    if (type.startsWith('holst-')) {
+      const original = submit.textContent;
+      submit.textContent = type === 'holst-attach' ? 'Читаем доску…' : 'Подожди…';
+      try {
+        await post('/personal-holst/' + type.slice(6), Object.fromEntries(Object.entries(fields).map(([k,v]) => [k,v.trim()])));
+      } catch (error) {
+        if (type !== 'holst-confirm') throw error;
+        await load();
+        return notice(error.message);
+      } finally { submit.textContent = original; }
+    }
+    if (type === 'board') {
+      await post('/boards', { url: fields.url.trim() });
+      notice('Доска сохранена.');
+    }
+    if (dialog.open) dialog.close();
+    await load();
+  } catch (error) {
+    if (errorBox) errorBox.innerHTML = err(error.message);
+    else notice(error.message);
+  } finally {
+    submit.disabled = false;
+    if (type === 'holst-start') {
+      delete submit.dataset.sending;
+      updateCodeTimer();
+    }
+  }
+});
+
+async function boot() {
+  // Deferred Telegram SDK normally runs first. Give the embedded webview a moment if it is still loading.
+  if (location.hash.includes('tgWebAppData') && !window.Telegram?.WebApp) {
+    await new Promise(resolve => {
+      if (document.readyState === 'complete') resolve();
+      else {
+        window.addEventListener('load', resolve, { once: true });
+        setTimeout(resolve, 1800);
+      }
+    });
+  }
+  telegram = window.Telegram?.WebApp;
+  applyTheme();
+  telegram?.onEvent('themeChanged', applyTheme);
+  telegram?.onEvent('deactivated', () => {
+    pauseEffects(true);
+    if (listener) { pauseVoice(); render(); }
+    window.speechSynthesis?.cancel();
+  });
+  telegram?.onEvent('activated', () => pauseEffects(document.hidden));
+  telegram?.ready();
+  telegram?.expand();
+  await load();
+  setInterval(refresh, 30_000);
+  // Poll Luma for progress only. Reading state never starts a Holst sync.
+  setInterval(() => {
+    if (screen === 'profile' && state?.holst?.boards.some(b => b.running)) refresh();
+  }, 4000);
+  document.addEventListener('visibilitychange', () => {
+    updateCodeTimer();
+    refresh();
+  });
+}
+boot().catch(error => {
+  app.innerHTML = `<main class="boot"><img src="/favicon.svg" width="48" alt=""><h1>Luma</h1><p>${escape(error.message)}</p>${button('Попробовать ещё раз', 'reload', 'arrow', 'secondary')}</main>`;
+});
