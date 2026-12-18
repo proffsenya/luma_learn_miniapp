@@ -3,7 +3,9 @@ import {sessionKey} from './holst-vault.mjs';
 import {notifications} from './notifications.mjs';
 import {connection} from '../scripts/local-postgres.mjs';
 import { gapFor } from '../public/practice.js';
-import { localSpeech } from './voice.mjs';
+import { existsSync, createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { tinyPath, localSpeech } from './voice.mjs';
 import { cliClient, cliService } from './holst-cli.mjs';
 import { boardFromLink } from './boards.mjs';
 import { createServer } from 'node:http';
@@ -15,6 +17,11 @@ import { openStore, normalize } from './store.mjs';
 import { studyDay } from './streak.mjs';
 
 const PATHS = new Map([
+  ['/voice-device.js',['voice-device.js','text/javascript']],
+  ['/voice-worker.js',['voice-worker.js','text/javascript']],
+  ['/whisper.js',['whisper.js','text/javascript']],
+  ['/whisper.wasm',['whisper.wasm','application/wasm']],
+  ['/whisper-license.txt',['whisper-license.txt','text/plain']],
   ['/latin.woff2', ['latin.woff2', 'font/woff2']],
   ['/cyrillic.woff2', ['cyrillic.woff2', 'font/woff2']],
   ['/Onest-LICENSE.txt', ['Onest-LICENSE.txt', 'text/plain']],
@@ -107,6 +114,8 @@ export async function createApp({
   const security=securityLog(store.db);
   const alerts=notifications(store.db,{local,botToken,ownerId,send,streak:store.streak});
   const activeImports = new Map();
+  const deviceSpeech = Boolean((local || speech) && existsSync(tinyPath) && existsSync(new URL('../public/whisper.wasm',import.meta.url)));
+  const speechCooldown=new Map();
   async function importSource(deck, source, origin, bucket, verify = () => {}) {
     const fingerprint = hash(source.type + '\n' + source.value);
     const prior = await store.getImport(deck, fingerprint);
@@ -173,6 +182,7 @@ export async function createApp({
     const user = local ? { id: 'local', name: 'Личный словарь' }
       : validateTelegram(req.headers['x-telegram-init-data'], botToken);
     if (!user) throw new ApiError(401, 'Открой Luma из меню бота в Telegram.');
+    if (deviceSpeech && req.method==='GET' && route==='/api/speech/model') return tinyPath;
     await store.user(user.id, user.name);
     const zone=req.headers['x-luma-time-zone'];
     if(route.startsWith('/api/owner/')){
@@ -196,14 +206,22 @@ export async function createApp({
         progress: await store.progress.state(user.id,today),
         holst: await cli?.state(user.id),
         boards: useBridge ? await store.boards.list(user.id) : [],
-        localSpeech: Boolean(local && speech), bridge: useBridge, local, user, imageAnalysis: Boolean(apiKey),
+        deviceSpeech, localSpeech: Boolean(local && speech), serverSpeech: Boolean(!local && speech), bridge: useBridge, local, user, imageAnalysis: Boolean(apiKey),
         cards: (await store.cardsFor(user.id)).map(({ alternatives, deck, ...card }) => card),
         streak: await store.streak(user.id, today), matched: await store.matched(user.id, today),
       };
     }
-    if (local && speech && req.method === 'POST' && route === '/api/speech') {
-      if (req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError(403,'Открой Luma на этом компьютере.');
-      return speech(await readBody(req,300000));
+    if (req.method === 'POST' && route === '/api/speech') {
+      if (!speech) throw new ApiError(503,'Распознавание речи пока не настроено.');
+      if (!req.headers['content-type']?.startsWith('application/json') || req.headers['sec-fetch-site'] === 'cross-site') throw new ApiError(403,'Открой Luma заново.');
+      const payload=await readBody(req,300000);
+      if (!local) {
+        const now=Date.now();
+        if (speechCooldown.get(user.id)>now) throw new ApiError(429,'Подожди пару секунд перед следующей попыткой.');
+        speechCooldown.set(user.id,now+2000);
+        setTimeout(()=>{ if(speechCooldown.get(user.id)===now+2000) speechCooldown.delete(user.id); },2100).unref();
+      }
+      return speech(payload,user.id);
     }
     const cardMatch = /^\/api\/cards\/(\d+)$/.exec(route);
     if (req.method === 'DELETE' && cardMatch) {
@@ -290,8 +308,13 @@ export async function createApp({
     try {
       const url = new URL(req.url, 'http://localhost');
       path=url.pathname;
+      if (path === '/voice-worker.js') res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'");
       if (url.pathname.startsWith('/api/')) {
-        respond(res, 200, await api(req, url));
+        const result = await api(req,url);
+        if (url.pathname === '/api/speech/model' && result === tinyPath) {
+          res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'private, no-store'});
+          await pipeline(createReadStream(tinyPath),res).catch(()=>res.destroy());
+        } else respond(res,200,result);
       } else {
         const asset = PATHS.get(url.pathname);
         if (!asset || !['GET', 'HEAD'].includes(req.method)) throw new ApiError(404, 'Страница не найдена.');
@@ -328,7 +351,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const host = local ? '127.0.0.1' : env.HOST || '127.0.0.1';
   const port = Number(env.PORT || 3000);
   (await createApp({
-    speech: local ? localSpeech() : undefined,
+    speech: local || env.LUMA_SPEECH_ENABLED==='1' ? localSpeech() : undefined,
     local,
     holstClient: env.HOLST_CLI_ENABLED === '0' ? undefined :
       cliClient(local ? './data/holst-local' : env.HOLST_CLI_HOME || './data/holst-users', env.HOLST_CLI_BIN || 'holst',[],

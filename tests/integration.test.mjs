@@ -812,7 +812,7 @@ test('Удаление личной карточки очищает повтор
   assert.equal((await call(1,'DELETE','cards/'+id)).status,404);
 });
 
-test('Распознавание аудио доступно только в локальном режиме и не оценивает карточку автоматически', async t => {
+test('Распознавание аудио работает локально и с авторизацией Telegram и не оценивает карточку автоматически', async t => {
   let calls = 0;
   const speech = async () => { calls++; return {text:'Figure out'}; };
   for (const local of [true,false]) {
@@ -821,15 +821,19 @@ test('Распознавание аудио доступно только в л�
     const headers = {'x-telegram-init-data':signed(1)};
     const state = (await request(app,'GET','/api/state',headers)).body;
     assert.equal(state.localSpeech,local);
+    assert.equal(state.serverSpeech,!local);
+    if (!local) assert.equal((await request(app,'POST','/api/speech',{},{})).status,401);
     const result = await request(app,'POST','/api/speech',headers,{audio:'AAAA'});
-    assert.equal(result.status,local ? 200 : 404);
-    if (local) {
-      assert.equal(result.body.text,'Figure out');
-      assert.equal((await request(app,'POST','/api/speech',{...headers,'sec-fetch-site':'cross-site'},{audio:'AAAA'})).status,403);
-    }
+    assert.equal(result.status,200);
+    assert.equal(result.body.text,'Figure out');
+    assert.equal((await request(app,'POST','/api/speech',{...headers,'sec-fetch-site':'cross-site'},{audio:'AAAA'})).status,403);
+    if (!local) assert.equal((await request(app,'POST','/api/speech',headers,{})).status,429);
     assert.deepEqual((await request(app,'GET','/api/state',headers)).body.streak,state.streak);
   }
-  assert.equal(calls,1);
+  assert.equal(calls,2);
+  const disabled = await createApp({botToken:BOT});
+  t.after(()=>disabled.emit('close'));
+  assert.equal((await request(disabled,'POST','/api/speech',{'x-telegram-init-data':signed(1)},{})).status,503);
 });
 
 test('Задания с пропуском учитывают форму слова и границы выражения', async () => {
