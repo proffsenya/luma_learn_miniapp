@@ -25,6 +25,11 @@ try {
   if(!route.ok||!(await route.json()).ok) throw Error();
   await api('setWebhook',{url,secret_token:secret,allowed_updates:['message'],drop_pending_updates:false});
   if((await api('getWebhookInfo',{})).url!==url) throw Error();
+  const commands=await api('getMyCommands',{});
+  for(const [command,description] of [['start','Открыть Luma'],['support','Написать в поддержку'],['cancel','Отменить обращение']]) {
+    if(!commands.some(item=>item.command===command)) commands.push({command,description});
+  }
+  await api('setMyCommands',{commands});
   console.log('Telegram подтвердил webhook поддержки. Проверьте два личных чата перед публикацией ссылки.');
 } catch {
   console.error('Не удалось подтвердить webhook. Проверьте HTTPS и конфигурацию Telegram на сервере.');process.exitCode=1;

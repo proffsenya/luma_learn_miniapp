@@ -53,6 +53,12 @@ export function telegramSupport({botToken, ownerId, secret, call, now = Date.now
 
   const seen = new Map(), pending = new Map();
   const recent = new Map();
+  // Only an explicit support request authorizes forwarding the next private message.
+  const waiting = new Map();
+  function arm(chat,mid,prompt) {
+    if(waiting.size>=4096) waiting.delete(waiting.keys().next().value);
+    waiting.set(chat,{mid:Number(mid),prompt,until:now()+15*60000});
+  }
   const rate = chat => {
     const time=now();
     if (recent.size > 4096) for (const [k,v] of recent) if (v.until <= time) recent.delete(k);
@@ -67,7 +73,16 @@ export function telegramSupport({botToken, ownerId, secret, call, now = Date.now
     if (m?.chat?.type!=='private'||!chat||actor!==chat||!mid||m?.from?.is_bot) return neutral;
     const body=typeof m.text==='string' ? m.text.trim() : '';
     const reply=decode(m.reply_to_message);
-    if (chat===owner && reply?.kind==='ticket') {
+    if (/^\/(?:start|cancel)(?:@[a-z0-9_]+)?$/i.test(body)) {
+      waiting.delete(chat);
+      if(!rate(chat)) return neutral;
+      if(/^\/cancel/i.test(body)) await send(chat,'Обращение отменено.');
+      else await send(chat,'Привет! Это Luma 🐼\n\nДобавляй английские слова, тренируй произношение и повторяй карточки каждый день.',{
+        reply_markup:{inline_keyboard:[[{text:'Открыть Luma',web_app:{url:process.env.LUMA_PUBLIC_URL||'https://lumalearn.pro'}}]]}
+      });
+      return neutral;
+    }
+    if (chat===owner && reply?.kind==='ticket' && !body.startsWith('/')) {
       if (!id(reply.chat)||reply.chat===owner||!id(reply.message)) return neutral;
       try {
         if (body && !body.startsWith('/')) {
@@ -86,12 +101,27 @@ export function telegramSupport({botToken, ownerId, secret, call, now = Date.now
     }
     if (/^\/(?:support(?:@[a-z0-9_]+)?|start(?:@[a-z0-9_]+)?\s+support)$/i.test(body)) {
       if (!rate(chat)) return neutral;
-      await prompted(chat,'Поддержка LumaLearn. Ответь на это сообщение: опиши, что случилось, или приложи скриншот. Сообщение получит владелец приложения. Не присылай пароли и коды входа.','ask',mid);
+      const prompt=await send(chat,(chat===owner?'Проверка поддержки для владельца. Тестовое обращение придёт сюда.':'Поддержка Luma. Владелец получит твоё следующее сообщение.')+
+        '\n\nОпиши проблему или приложи скриншот в течение 15 минут. Не присылай пароли и коды входа.\n\n/cancel — отменить',{
+        reply_markup:{force_reply:true,input_field_placeholder:'Напиши сообщение в поддержку'}
+      });
+      arm(chat,mid,prompt.message_id);
       return neutral;
     }
-    if (chat===owner || reply?.chat!==chat || !['ask','reply'].includes(reply.kind) || (!body&&!canCopy(m))) return neutral;
+    if (body.startsWith('/') || (!body&&!canCopy(m))) return neutral;
+    const intent=waiting.get(chat);
+    const direct=!m.reply_to_message && intent?.until>now() && Number(mid)>intent.mid;
+    const quoted=(reply?.chat===chat && reply.kind==='reply') ||
+      (intent?.until>now() && m.reply_to_message?.from?.is_bot===true &&
+        id(m.reply_to_message.from.id)===bot && m.reply_to_message.message_id===intent.prompt);
+    if (!direct && !quoted) {
+      if(!m.reply_to_message && rate(chat)) await send(chat,'Чтобы передать сообщение в поддержку, сначала отправь /support.');
+      return neutral;
+    }
     if (!rate(chat)) return neutral;
-    const label='Новое обращение в поддержку LumaLearn. Ответь на это сообщение, чтобы написать пользователю.';
+    waiting.delete(chat);
+    const label=chat===owner?'🧪 Тестовое обращение владельца. Канал поддержки работает.':
+      'Новое обращение в поддержку Luma. Ответь на это сообщение, чтобы написать пользователю.';
     const ticket=marker('ticket',chat,mid);
     try {
       if (body) await send(owner,label+'\n\n'+body.slice(0,3300)+'\n\n'+ticket);
@@ -99,13 +129,16 @@ export function telegramSupport({botToken, ownerId, secret, call, now = Date.now
         await api('copyMessage',{chat_id:owner,from_chat_id:chat,message_id:Number(mid),
           caption:label+'\n\n'+String(m.caption??'').slice(0,750)+'\n\n'+ticket});
       } else {
+        if(intent) waiting.set(chat,intent);
         return await send(chat,'Для обращения отправь текст, фото, файл, видео или голосовое.').then(()=>neutral);
       }
     } catch (err) {
+      if(intent && !waiting.has(chat)) waiting.set(chat,intent);
       if (![400,403].includes(err.telegramCode)) throw err;
       await send(chat,'Не удалось передать сообщение в поддержку. Попробуй позже и не отправляй личные данные в общий чат.').catch(()=>{});
       return neutral;
     }
+    if(chat===owner) return neutral;
     await send(chat,'Сообщение передано в поддержку. Ответ придёт сюда.').catch(()=>{});
     return neutral;
   }

@@ -1167,7 +1167,7 @@ function profile() {
     </button>
     <button class="guide-link" data-action="contact-support">
       <span class="source-icon">${svg('support',22)}</span>
-      <span>Техподдержка<small>@luma_lang_bot</small></span>${svg('chevron',18)}
+      <span>Техподдержка<small>@luma_lang_bot · /support</small></span>${svg('chevron',18)}
     </button>
     <button class="guide-link" data-action="contact-group">
       <span class="source-icon">${svg('group',22)}</span>
