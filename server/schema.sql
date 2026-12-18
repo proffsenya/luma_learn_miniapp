@@ -106,3 +106,13 @@ CREATE TABLE IF NOT EXISTS holst_frame_lists (
   binding TEXT PRIMARY KEY REFERENCES cli_boards(id) ON DELETE CASCADE,
   frames JSONB NOT NULL, updated BIGINT NOT NULL
 );
+
+-- NULL means the account predates visit tracking. Never count it as a new signup.
+ALTER TABLE notification_settings ADD COLUMN IF NOT EXISTS first_day DATE;
+CREATE TABLE IF NOT EXISTS app_visits (
+  day DATE NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY(day,user_id)
+);
+CREATE INDEX IF NOT EXISTS notification_first_day ON notification_settings(first_day);
+ALTER TABLE game_runs ADD COLUMN IF NOT EXISTS mode TEXT;
+CREATE INDEX IF NOT EXISTS game_runs_started ON game_runs(started);

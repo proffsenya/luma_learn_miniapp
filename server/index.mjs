@@ -243,6 +243,7 @@ export async function createApp({
     if (!['POST', 'PATCH'].includes(req.method)) throw new ApiError(404, 'Страница не найдена.');
     const body = await readBody(req, route === '/api/import' ? 7_100_000 : 24_000);
     if(req.method==='POST'&&route==='/api/notifications') return alerts.settings(user.id,body,zone);
+    if (req.method === 'POST' && route === '/api/practice/run') return store.progress.track(user.id,body);
     if (req.method === 'POST' && route === '/api/blitz/start') return store.progress.start(user.id);
     if (req.method === 'POST' && route === '/api/blitz/finish') return store.progress.finish(user.id,today,body.id);
     if (req.method === 'POST' && route === '/api/goal') {

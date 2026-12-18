@@ -19,8 +19,11 @@ async function points(tx,user,day,hit,finish,eligible) {
   return {xp:before+gained,level:level(before+gained),levelUp:level(before+gained)>level(before),combo,bonus,gained,finish};
 }
 
-const create = (tx,user,id,kind,size) => tx.run(
-  'INSERT INTO game_runs(user_id,id,kind,size,started) VALUES($1,$2,$3,$4,$5)',user,id,kind,size,Date.now());
+const practiceModes=new Set(['mix','errors','choice','voice','listen','reverse','gap','write']);
+const create = (tx,user,id,kind,size,mode) => tx.run(
+  `INSERT INTO game_runs(user_id,id,kind,size,started,mode) VALUES($1,$2,$3,$4,$5,$6)
+   ON CONFLICT(user_id,id) DO NOTHING`,user,id,kind,size,Date.now(),
+   kind==='practice' && practiceModes.has(mode) ? mode : kind);
 const getRun = (tx,user,id) => tx.one('SELECT * FROM game_runs WHERE user_id=$1 AND id=$2 FOR UPDATE',user,id);
 
 export async function score(tx,user,day,hit,meta,kind) {
@@ -32,7 +35,7 @@ export async function score(tx,user,day,hit,meta,kind) {
       throw new ApiError(400,'Проверь параметры раунда.');
     let row = await getRun(tx,user,id);
     if (!row && kind !== 'blitz' && step === 0) {
-      await create(tx,user,id,kind,size);
+      await create(tx,user,id,kind,size,meta.mode);
       row = await getRun(tx,user,id);
     }
     if (!row || row.kind !== kind || row.done || row.steps !== step || row.size !== size) throw conflict();
@@ -47,6 +50,18 @@ export async function score(tx,user,day,hit,meta,kind) {
 
 export function progressStore(db) {
   return {
+    async track(user,{id,mode,size,finished}) {
+      const browse=mode==='browse';
+      if(typeof id!=='string'|| !/^[a-f0-9]{32}$/.test(id) || !Number.isSafeInteger(size) ||
+          size<1 || size>(browse ? 2147483647 : 30) || (!browse && finished!=null) ||
+          !(browse || practiceModes.has(mode) || mode==='pairs' || mode==='interval'))
+        throw new ApiError(400,'Проверь параметры тренировки.');
+      const kind=practiceModes.has(mode)?'practice':mode;
+      await create(db,user,id,kind,size,mode);
+      if(browse && finished===true)
+        await db.run("UPDATE game_runs SET done=1 WHERE user_id=$1 AND id=$2 AND kind='browse' AND size=$3",user,id,size);
+      return {ok:true};
+    },
     async start(user) {
       const id = randomUUID();
       await create(db,user,id,'blitz',0);

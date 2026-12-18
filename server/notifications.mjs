@@ -1,3 +1,4 @@
+import {analytics} from './analytics.mjs';
 import {ApiError} from './deepseek.mjs';
 import {studyDay} from './streak.mjs';
 import {createHash} from 'node:crypto';
@@ -32,9 +33,14 @@ export function notifications(db,{local,botToken,ownerId,send,streak}) {
     return res.json();
   });
   async function visit(id,zone){
-    const row=await db.one(`INSERT INTO notification_settings(user_id,seen,zone,streak,review,words_since)
-      VALUES($1,$2,$3,true,true,$2)
-      ON CONFLICT(user_id) DO UPDATE SET seen=excluded.seen,zone=excluded.zone RETURNING ${prefs}`,id,Date.now(),zoneOf(zone));
+    const now=Date.now();
+    const row=await db.one(`WITH visit AS (
+      INSERT INTO app_visits(day,user_id) SELECT $4::date,$1::text WHERE $1::text ~ '^[1-9][0-9]*$'
+      ON CONFLICT DO NOTHING
+    ) INSERT INTO notification_settings(user_id,seen,zone,streak,review,words_since,first_day)
+      VALUES($1,$2,$3,true,true,$2,$4)
+      ON CONFLICT(user_id) DO UPDATE SET seen=excluded.seen,zone=excluded.zone RETURNING ${prefs}`,
+      id,now,zoneOf(zone),new Date(now).toISOString().slice(0,10));
     return {...row,owner:owner(id),localEnabled:local&&canTest};
   }
   async function settings(id,{key,enabled},zone){
@@ -52,7 +58,7 @@ export function notifications(db,{local,botToken,ownerId,send,streak}) {
     const history=await db.all(`SELECT message,created,count(*) total,count(*) FILTER(WHERE status='sent') sent,
       count(*) FILTER(WHERE status='failed') failed,count(*) FILTER(WHERE status='cancelled') cancelled
       FROM deliveries WHERE kind='news' GROUP BY batch,created,message ORDER BY created DESC LIMIT 3`);
-    return {...counts,history,templates,canTest};
+    return {...counts,history,templates,canTest,analytics:await analytics(db)};
   }
   let testing=false,lastTest=-Infinity;
   async function test({kind,text}){
