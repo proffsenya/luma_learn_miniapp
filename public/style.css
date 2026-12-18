@@ -464,7 +464,12 @@ button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .level-head h2 { margin: 0 0 4px; }
 .level-head small, .hard-word small, .heat-key { color: var(--muted); font-size: 12px; }
 .level-footer, .hard-word { justify-content: space-between; font-size: 13px; font-weight: 600; }
-.levels progress, .quiz progress { margin: 13px 0; }
+.quiz progress { margin: 13px 0; }
+.level-track, .level-total { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:13px; font-variant-numeric:tabular-nums; }
+.level-track { margin:14px 0; color:var(--blue); white-space:nowrap; }
+.level-track progress { flex:1; min-width:0; height:9px; margin:0; }
+.level-total { padding:12px 0; margin-bottom:12px; border-block:1px solid var(--line); }
+.level-total span { color:var(--muted); }
 .levels details { margin-top: 10px; font-size: 13px; color: var(--muted); line-height: 1.5; }
 .levels summary { color: var(--blue); cursor: pointer; }
 .stats h3 { font-size: 16px; margin: 18px 0 10px; }

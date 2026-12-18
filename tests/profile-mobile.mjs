@@ -58,6 +58,34 @@ test('Пары на главной сохраняют прокрутку до п
     await p.waitForSelector(i===3?'.won-round':'.tile.solved[data-id="'+i+'"]');
     assert.equal(await p.evaluate(()=>scrollY),y);
   }
-  assert.match(await p.innerText('.record'),/28 XP/);
+  assert.match(await p.innerText('.record'),/28\/100 XP/);
   assert.match(await p.innerText('.daily'),/Цель достигнута/);
+});
+
+test('Прогресс уровня и суммарный XP отображаются отдельно',async t=>{
+  const app=await createApp({local:true});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(()=>app.close());
+  const browser=await chromium.launch({channel:'chrome'});
+  t.after(()=>browser.close());
+  const p=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:320,height:680}});
+  await p.route('https://telegram.org/**',r=>r.abort());
+  let xp;
+  await p.route('**/api/state',async route=>{
+    const response=await route.fetch();
+    const json=await response.json();
+    json.progress.xp=xp;
+    await route.fulfill({response,json});
+  });
+  for(const [total,level,earned,required] of [[250,3,0,200],[449,3,199,200],[450,4,0,250],[1000,6,0,350],[1125,6,125,350]]){
+    xp=total;
+    await p.goto('http://127.0.0.1:'+app.address().port);
+    assert.equal(await p.innerText('.record'),'Ур. '+level+' · '+earned+'/'+required+' XP');
+    await p.tap('.record');
+    assert.equal(await p.innerText('.level-track strong'),earned+' / '+required+' XP');
+    assert.equal((await p.innerText('.level-total strong')).replace(/\s/g,''),total+'XP');
+    assert.deepEqual(await p.locator('.levels progress').evaluate(el=>[el.value,el.max]),[earned,required]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
 });

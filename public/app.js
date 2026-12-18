@@ -934,11 +934,13 @@ function levelPanel() {
   const {xp,combo} = state.progress;
   const {level,earned,required}=levelProgress(xp);
   return `<section class="panel levels">
-    <div class="level-head">${panda(true)}<div><h2>Уровень ${level}</h2><small>${xp} XP · до следующего ${required-earned} XP</small></div></div>
-    <progress value="${earned}" max="${required}" aria-label="Прогресс уровня"></progress>
+    <div class="level-head">${panda(true)}<div><h2>Уровень ${level}</h2><small>До уровня ${level+1} осталось ${formatCount(required-earned)} XP</small></div></div>
+    <div class="level-track"><progress value="${earned}" max="${required}" aria-label="Прогресс до уровня ${level+1}"></progress>
+      <strong>${formatCount(earned)} / ${formatCount(required)} XP</strong></div>
+    <div class="level-total"><span>Всего накоплено</span><strong>${formatCount(xp)} XP</strong></div>
     <div class="level-footer"><span>⚡ Комбо ×${combo}</span><span>❄️ ${state.streak.freezeReady ? 'Заморозка готова' : 'Снова '+shortDate(state.streak.refill)}</span></div>
     <details><summary>Как это работает</summary>
-    До второго уровня нужно 100 XP. Каждый следующий переход стоит на 50 XP больше. За верный ответ даём 5 XP. Бонус 10 XP за завершение раунда получишь, если ответишь правильно хотя бы раз. За 3, 5 и каждые 10 верных ответов подряд в течение дня добавляем 3, 5 и 10 XP соответственно. Ошибка обнуляет комбо.
+    Шкала показывает опыт с начала текущего уровня. При повышении лишние очки переходят на следующий уровень. До второго уровня нужно 100 XP. Каждый следующий переход стоит на 50 XP больше. За верный ответ даём 5 XP. Бонус 10 XP за завершение раунда получишь, если ответишь правильно хотя бы раз. За 3, 5 и каждые 10 верных ответов подряд в течение дня добавляем 3, 5 и 10 XP соответственно. Ошибка обнуляет комбо.
     <p>Заморозка автоматически защищает серию на один пропущенный день. Он не добавляет дней к серии. Заморозка восстанавливается через 7 дней.</p></details>
   </section>`;
 }
@@ -1197,13 +1199,14 @@ function profile() {
 }
 
 function streakCard(streak) {
+  const {level,earned,required}=levelProgress(state.progress.xp);
   const caption = streak.todayDone ? 'Сегодняшняя практика засчитана.' : 'Отвечай правильно на разные слова в любой тренировке.';
   const days = plural(streak.current, ['день', 'дня', 'дней']);
   return `<section class="streak-card" aria-labelledby="streak-title">
     <div class="streak-header" title="${caption}">
       <span class="streak-flame ${streak.current ? 'is-lit' : ''}">${svg('flame', 30)}</span>
       <div><h2 id="streak-title">Серия дней</h2><p><strong>${streak.current}</strong> ${days} подряд</p></div>
-      <button class="record" data-action="nav-profile" aria-label="Уровень ${state.progress.level}, открыть профиль"><b>Ур. ${state.progress.level}</b> · ${state.progress.xp} XP</button>
+      <button class="record" data-action="nav-profile" aria-label="Уровень ${level}, ${earned} из ${required} XP, открыть профиль"><b>Ур. ${level}</b> · ${earned}/${required} XP</button>
     </div>
     <ol class="week" aria-label="Практика за неделю">${streak.week.map((entry, index) => {
       const date = weekDate.format(new Date(entry.day + 'T00:00:00Z'));
