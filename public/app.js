@@ -1,6 +1,6 @@
 import * as device from './voice-device.js';
 import {effects, unlockAudio, toggleEffect, silence, cue, enterTask, clearMotion, pauseEffects} from './effects.js';
-import {levelProgress, shuffle, exercises, gapFor, choices, needsPractice} from './practice.js';
+import {levelProgress, levelThreshold, shuffle, exercises, gapFor, choices, needsPractice} from './practice.js';
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
@@ -1057,7 +1057,7 @@ function notificationPanel(){
   if(!n) return '';
   return `${n.owner?`<button class="guide-link" data-action="owner" aria-haspopup="dialog">
     <span class="source-icon">${svg('sparkle',22)}</span>
-    <span>Панель владельца<small>Аудитория и рассылки</small></span>${svg('chevron',18)}</button>`:''}
+    <span>Панель владельца<small>Аудитория, уровни и рассылки</small></span>${svg('chevron',18)}</button>`:''}
     <section class="panel effect-settings alerts"><h2>Уведомления</h2>
     ${state.local&&!n.localEnabled?'<small>Подписки доступны при входе через Telegram. Для проверки открой панель владельца.</small>':
     `<small>${state.local?'Только тебе в Telegram по данным этого компьютера. Нажми «Старт» у бота. Luma должна быть запущена, а компьютер включён.':'Сообщения от бота по твоему местному времени.'}</small>
@@ -1076,12 +1076,46 @@ async function subscription(control,key){
   } finally {control.disabled=false;}
 }
 
+function setupLevelTable(box) {
+  const input=box.querySelector('input');
+  const [prev,next]=box.querySelectorAll('button');
+  const rows=box.querySelector('tbody');
+  const size=10;
+  let start=1;
+  function show(target) {
+    start=Math.floor((target-1)/size)*size+1;
+    prev.disabled=start===1;
+    next.disabled=start+size>Number(input.max);
+    rows.innerHTML=Array.from({length:size},(_,i)=>{
+      const level=start+i;
+      const total=levelThreshold(level);
+      const cost=level===1 ? '—' : formatCount(total-levelThreshold(level-1));
+      return `<tr ${target===level && input.value?'class="highlight"':''}>
+        <th scope="row">${level}</th><td>${cost}</td><td>${formatCount(total)}</td></tr>`;
+    }).join('');
+  }
+  input.oninput=()=>{if(input.validity.valid) show(input.valueAsNumber || 1);};
+  prev.onclick=()=>{input.value='';show(start-size);};
+  next.onclick=()=>{input.value='';show(start+size);};
+  show(1);
+}
+
 async function ownerPanel(){
   const data=await api('/owner/stats');
   if(screen!=='profile'||dialog.open) return;
   showDialog('Панель владельца',`<div class="owner-panel">
     <div class="metrics">${[[data.total,'Всего'],[data.active,'За сутки'],[data.weekly,'За 7 дней'],[data.monthly,'За 30 дней'],[data.subscribers,'Новости']].map(([n,label])=>`<div><b>${n}</b>${label}</div>`).join('')}</div>
     <small>Уникальные аккаунты Telegram, открывавшие Luma. Локальный профиль не учитывается.</small>
+    <details class="owner-levels">
+      <summary>Уровни и опыт</summary>
+      <small>Переход показывает, сколько XP нужно набрать с предыдущего уровня. Всего — сколько XP нужно с начала игры.</small>
+      <div class="level-controls">
+        <button type="button" class="icon-button" aria-label="Предыдущие 10 уровней">${svg('back',18)}</button>
+        <input aria-label="Номер уровня" type="number" inputmode="numeric" min="1" max="100000" placeholder="Номер уровня">
+        <button type="button" class="icon-button" aria-label="Следующие 10 уровней">${svg('arrow',18)}</button>
+      </div>
+      <table aria-label="Пороги уровней"><thead><tr><th>Уровень</th><th>Переход, XP</th><th>Всего, XP</th></tr></thead><tbody></tbody></table>
+    </details>
     <details class="security-log">
       <summary>Журнал безопасности</summary>
       <small>До 50 последних записей за 30 дней. События одного типа сгруппированы по часам. Указано время последней попытки.</small>
@@ -1089,7 +1123,7 @@ async function ownerPanel(){
     </details>
     <h3>Уведомления</h3>
     <div class="filters">${alertTypes.map(([key,label],i)=>`<button data-action="template" data-value="${key}" aria-pressed="${!i}">${label}</button>`).join('')}</div>
-    <p class="preview"></p>
+    <p class="preview" data-template-preview></p>
     <textarea aria-label="Текст обновления" rows="4" maxlength="1500" placeholder="Что нового в Luma?" hidden></textarea>
     <small>${data.canTest?'Тест придёт только тебе в Telegram. Сначала нажми «Старт» в чате со своим ботом.':'Для теста настрой ID владельца и токен бота.'}</small>
     ${data.canTest?button('Отправить тест себе','send-test','arrow'):''}
@@ -1101,12 +1135,13 @@ async function ownerPanel(){
     </div>`);
   dialog.scrollTop=0;
   const panel=dialog.querySelector('.owner-panel');
-  const input=panel.querySelector('textarea'),preview=panel.querySelector('.preview'),status=panel.querySelector('[role=status]');
+  setupLevelTable(panel.querySelector('.owner-levels'));
+  const input=panel.querySelector('textarea'),preview=panel.querySelector('[data-template-preview]'),status=panel.querySelector('[role=status]');
   let kind='streak';
   preview.textContent=data.templates[kind];
   panel.onclick=async event=>{
     const control=event.target.closest('button');
-    if(!control||control.disabled) return;
+    if(!control||control.disabled||!control.dataset.action) return;
     const action=control.dataset.action;
     status.textContent='';
     if(action==='template'){

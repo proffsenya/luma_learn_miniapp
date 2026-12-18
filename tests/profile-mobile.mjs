@@ -89,3 +89,30 @@ test('Прогресс уровня и суммарный XP отображаю�
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
 });
+
+test('Панель владельца показывает переход и общий порог XP отдельно',async t=>{
+  const app=await createApp({local:true});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(()=>app.close());
+  const browser=await chromium.launch({channel:'chrome'});
+  t.after(()=>browser.close());
+  const p=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:320,height:680}});
+  p.setDefaultTimeout(5000);
+  await p.route('https://telegram.org/**',r=>r.abort());
+  await p.goto('http://127.0.0.1:'+app.address().port);
+  await p.tap('[data-action=nav-profile]');
+  await p.tap('[data-action=owner]');
+  await p.tap('.owner-levels summary');
+  const rows=p.locator('.owner-levels tbody tr');
+  assert.equal(await rows.count(),10);
+  assert.deepEqual(await rows.nth(3).locator('th,td').allTextContents(),['4','200','450']);
+  await p.getByLabel('Номер уровня').fill('100');
+  assert.deepEqual((await p.locator('.owner-levels .highlight :is(th,td)').allTextContents()).map(x=>x.replace(/\s/g,'')),['100','5000','252450']);
+  await p.tap('.level-controls button:first-child');
+  assert.equal(await rows.first().locator('th').innerText(),'81');
+  await p.tap('.level-controls button:last-child');
+  assert.equal(await rows.first().locator('th').innerText(),'91');
+  assert.ok(await p.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.ok(await p.innerText('[data-template-preview]'));
+});

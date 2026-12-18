@@ -556,7 +556,7 @@ dialog:has(.owner-panel) { padding: 0 16px 16px; overscroll-behavior: contain; }
 dialog:has(.owner-panel) .dialog-header { position: sticky; top: 0; background: var(--paper); padding-block: 12px; z-index: 1; }
 dialog:has(.owner-panel) h2 { font-size: 19px; }
 .security-log { margin: 14px 0; border-block: 1px solid var(--line); padding-bottom: 2px; }
-.security-log summary { cursor: pointer; padding: 13px 0; font-weight: 650; color: var(--blue); }
+.security-log summary, .owner-levels summary { cursor: pointer; padding: 13px 0; font-weight: 650; color: var(--blue); }
 
 .frame-list label span { min-width: 0; overflow-wrap: anywhere; }
 .frame-list label small { display: block; color: var(--muted); font-size: 13px; font-weight: 450; }
@@ -599,3 +599,13 @@ dialog:has(.owner-panel) h2 { font-size: 19px; }
 .voice-settings p { margin:0; line-height:1.45; }
 .model-progress { margin:14px 0; }
 .model-progress progress { display:block; width:100%; margin:6px 0; height:7px; }
+
+.owner-levels { margin-top:14px; border-top:1px solid var(--line); }
+.level-controls { display:grid; grid-template-columns:42px minmax(0,1fr) 42px; gap:8px; margin:12px 0; }
+.level-controls .icon-button { height:42px; width:42px; }
+.level-controls input { width:100%; min-width:0; text-align:center; font-size:16px; padding:6px; }
+.owner-levels table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+.owner-levels :is(th,td) { text-align:right; padding:9px 4px; border-bottom:1px solid var(--line); }
+.owner-levels th:first-child { text-align:left; }
+.owner-levels thead { color:var(--muted); font-size:12px; }
+.owner-levels tr.highlight { color:var(--blue); background:var(--blue-soft); font-weight:700; }
