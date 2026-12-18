@@ -596,6 +596,6 @@ dialog:has(.owner-panel) h2 { font-size: 19px; }
 
 .model-info { display:flex; align-items:center; gap:12px; }
 .model-info small, .model-progress small { display:block; color:var(--muted); margin-top:4px; }
-.model-setup p { margin:0; line-height:1.45; }
+.voice-settings p { margin:0; line-height:1.45; }
 .model-progress { margin:14px 0; }
 .model-progress progress { display:block; width:100%; margin:6px 0; height:7px; }

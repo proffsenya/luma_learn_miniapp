@@ -1010,7 +1010,7 @@ function openGuide() {
       ['sound',titles.listen,'Нажми «Послушать» и запиши услышанное по-английски. Если трудно разобрать слово, нажми «Медленнее». Для этого режима нужна поддержка озвучки на устройстве.'],
       ['flip',titles.reverse,'Прочитай русский перевод, введи английское слово или выражение из карточки и нажми «Проверить».'],
       ['gap',titles.gap,'Впиши пропущенное слово или выражение по-английски в нужной форме. В «Подсказке» есть перевод. Если режим закрыт, добавь в карточку пример с изучаемым словом.'],
-      ['mic','Произношение','Послушай образец, нажми «Произнести» и скажи слово вслух. Luma сравнит распознанный текст со словом. Если микрофон или распознавание недоступны, используй «Самопроверку» и оцени себя.'],
+      ['mic','Произношение','Послушай образец, нажми «Произнести» и скажи слово вслух. Luma сравнит распознанный текст со словом. Сначала работает браузер, при сбое — сервер Luma. В профиле можно включить Whisper на устройстве. Без микрофона выбери «Самопроверку».'],
       ['pencil',titles.write,'Введи русский перевод английского слова и нажми «Проверить». Если не получается вспомнить, нажми «Не знаю». Luma покажет ответ и засчитает ошибку.']
     ]],
     ['Прогресс', [
@@ -1192,6 +1192,7 @@ function profile() {
         <div class="form-error"></div><button class="button primary">Добавить доску</button></form>
         ${state.boards.map(boardRow).join('')}` : '<p class="field-hint">Подключение Holst отключено на сервере.</p>'}
     </section>
+    ${voiceSettings()}
     <section class="panel"><h2>Тема</h2><div class="filters">
     ${[['auto','Авто'],['light','Светлая'],['dark','Тёмная']].map(([id,name]) =>
       `<button data-action="theme" data-value="${id}" aria-pressed="${theme === id}">${name}</button>`).join('')}</div></section>
@@ -1240,71 +1241,62 @@ function stopListening() {
   pending.input?.abort();
 }
 
-let preferServer = false;
-let allowFallback = true;
+let preferDevice=false, allowFallback=true, modelProgress=null, modelError='';
+try { preferDevice=localStorage.getItem('luma-device-voice')==='yes'; } catch {}
 const hasDevice = () => state.deviceSpeech && device.supported();
 const hasServer = () => state.localSpeech || state.serverSpeech;
-const onDevice = () => hasDevice() && (!preferServer || !hasServer());
+const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && window.OfflineAudioContext);
+function voiceEngine() {
+  if(preferDevice && hasDevice() && canRecord() && modelProgress===null) return 'device';
+  if(SpeechInput && !round?.browserUnavailable) return 'browser';
+  if(canRecord() && hasServer() && allowFallback) return 'server';
+  return SpeechInput ? 'browser' : 'manual';
+}
 
-let modelProgress=null, modelOffered=false;
-const serverDuringDownload=()=>modelProgress!==null && hasServer() && allowFallback;
+function selectDevice(enabled) {
+  preferDevice=enabled;
+  try { localStorage.setItem('luma-device-voice',enabled?'yes':'no'); } catch {}
+}
 
-function offerVoiceModel() {
-  if(round?.mode!=='voice' || !canRecord() || !onDevice() || device.deviceReady() || modelProgress!==null || dialog.open) return;
-  modelOffered=true;
-  showDialog('Распознавание голоса',`<div class="form-stack model-setup">
+function voiceSettings() {
+  if(!hasDevice() || !canRecord()) return '';
+  const active=preferDevice && modelProgress===null;
+  return `<section class="panel form-stack voice-settings">
+    <h2>Распознавание голоса</h2>
+    <p class="field-hint">${active?'Выбран Whisper на этом устройстве.':'Сначала речь распознаёт браузер. Если он недоступен, поможет сервер Luma.'}</p>
     <div class="model-info"><span class="source-icon">${svg('mic',24)}</span>
       <div><strong>Whisper на устройстве</strong><small>78 МБ · лучше скачать по Wi-Fi</small></div></div>
-    <p>С моделью телефон сам распознаёт слова. Если модель уже сохранена, Luma откроет её из кеша.</p>
-    <p class="field-hint">${hasServer() && allowFallback ?
-      'Пока идёт загрузка, можешь тренироваться через сервер Luma. Записи отправляются на сервер без сохранения. Когда модель будет готова, следующие ответы проверит телефон.' :
-      'Пока идёт загрузка, доступна самопроверка. Оставь Luma открытой.'}</p>
-    ${button('Загрузить модель','voice-download','mic')}
-    ${hasServer() && allowFallback ? button('Продолжить на сервере','voice-server',null,'secondary') : button('Позже','close',null,'secondary')}
-  </div>`);
+    <p class="field-hint">Модель позволяет проверять произношение прямо на телефоне. Сохранённая копия загружается из кеша.</p>
+    ${modelError ? `<p class="field-hint" role="alert">${modelError}</p>` : ''}
+    ${modelProgress!==null ? `<div class="model-progress"><small>Подготовка Whisper · ${modelProgress}%</small><progress data-model-progress aria-label="Загрузка модели" value="${modelProgress}" max="100"></progress></div>
+      <p class="field-hint">Можно тренироваться, пока идёт загрузка. Оставь Luma открытой.</p>` :
+      active ? button('Вернуть автоматический режим','voice-default',null,'secondary') :
+      button(device.deviceReady()?'Использовать на устройстве':'Загрузить и включить Whisper','voice-download','mic')}
+  </section>`;
 }
 
-async function restoreVoice() {
-  if(!canRecord() || !onDevice() || device.deviceReady() || modelProgress!==null) return;
-  modelOffered=true;
-  const current=round;
-  const saved=await device.savedModel();
-  if(current!==round || round?.mode!=='voice' || dialog.open || listener || !onDevice() || round.voice?.manual) return;
-  if(saved) return prepareVoice(true);
-  offerVoiceModel();
-}
-
-async function prepareVoice(cacheOnly=false) {
-  if(modelProgress!==null || device.deviceReady()) return;
+async function prepareVoice() {
+  if(modelProgress!==null || !hasDevice()) return;
   modelProgress=0;
+  modelError='';
   render();
   try {
-    await device.prepare(telegram?.initData ?? '',percent=>{
+    if(!device.deviceReady()) await device.prepare(telegram?.initData ?? '',percent=>{
       modelProgress=percent;
       const progress=app.querySelector('[data-model-progress]');
       if(progress) {
         progress.value=percent;
         progress.previousElementSibling.textContent='Подготовка Whisper · '+percent+'%';
       }
-    },cacheOnly);
+    });
+    selectDevice(true);
   } catch {
-    if(cacheOnly) {
-      modelProgress=null;
-      if(!listener && !round?.voice?.manual) offerVoiceModel();
-      return;
-    }
-    const fallback=hasServer() && allowFallback;
-    if(fallback) preferServer=true;
-    const message=fallback?'Модель не загрузилась. Переключились на сервер Luma.':'Модель не загрузилась. Попробуй ещё раз.';
-    if(round?.mode==='voice' && !listener) round.voice={...round.voice,notice:message};
+    selectDevice(false);
+    modelError='Модель не загрузилась. Автоматический режим остаётся доступен.';
   } finally {
     modelProgress=null;
-    if(round?.mode==='voice' && !listener) render();
+    if(screen==='profile' || (round?.mode==='voice' && !listener)) render();
   }
-}
-
-function canRecord() {
-  return (hasDevice() || hasServer()) && navigator.mediaDevices?.getUserMedia && window.MediaRecorder && window.OfflineAudioContext;
 }
 
 function micPermissionHint() {
@@ -1312,11 +1304,52 @@ function micPermissionHint() {
     'Разреши Telegram доступ к микрофону в настройках телефона и открой Luma заново.';
 }
 
-async function recordSpeech() {
+// Race only the recognition result. Audio stays in memory until a service failure.
+function browserAttempt(track,finish,fallback) {
+  let input, timer, settled=false;
+  function settle(result) {
+    if(settled) return;
+    settled=true;
+    clearTimeout(timer);
+    try { input?.abort(); } catch {}
+    if(result) finish(result);
+    else fallback();
+  }
+  const attempt={
+    cancel(){ if(!settled){ settled=true;clearTimeout(timer);try {input?.abort();} catch {} } },
+    stop(){
+      if(settled) return;
+      clearTimeout(timer);
+      timer=setTimeout(()=>settle(),1500);
+      try {input.stop();} catch {settle();}
+    }
+  };
+  try {
+    input=new SpeechInput();
+    input.lang='en-GB';
+    input.continuous=false;
+    input.interimResults=false;
+    input.onresult=e=>{
+      const heard=e.results?.[0]?.[0]?.transcript?.trim();
+      settle(heard ? {heard} : undefined);
+    };
+    input.onerror=e=>{
+      if(e.error==='not-allowed') return settle({error:micPermissionHint()});
+      if(e.error==='no-speech') return settle({error:'Не удалось расслышать. Попробуй ещё раз.'});
+      settle();
+    };
+    input.onend=()=>settle();
+    timer=setTimeout(()=>settle(),track?7000:10000);
+    if(track) input.start(track);
+    else input.start();
+  } catch { settle(); }
+  return attempt;
+}
+
+async function recordSpeech(engine) {
   const current = round;
-  const localModel = onDevice() && !serverDuringDownload();
-  const canFallback = localModel && allowFallback && hasServer();
-  if (localModel && !device.deviceReady()) return offerVoiceModel();
+  const localModel = engine==='device';
+  const canFallback = allowFallback && hasServer();
   const pending = {phase:'permission'};
   listener = pending;
   window.speechSynthesis?.cancel();
@@ -1326,6 +1359,8 @@ async function recordSpeech() {
   const release = () => pending.stream?.getTracks().forEach(track => track.stop());
   const controller = new AbortController();
   pending.input = {abort:()=>{
+    pending.browser?.cancel();
+    pending.unblock?.();
     release();
     controller.abort();
     if (localModel) device.cancelDevice();
@@ -1336,20 +1371,45 @@ async function recordSpeech() {
     current.voice = {error};
     render();
   };
+  const finish=({heard,error},notice='')=>{
+    if(!active()) return;
+    if(error) return fail(error);
+    const term=current.cards[current.index].term;
+    current.voice={heard,matched:spokenForm(heard)===spokenForm(term),notice};
+    stopListening();
+    render();
+    cue(current.voice.matched?'right':'miss','.feedback');
+  };
+  const browserOnly=()=>{
+    pending.phase='browser';
+    render();
+    pending.browser=browserAttempt(null,finish,()=>fail('Браузер не смог распознать речь. Попробуй ещё раз или выбери самопроверку.'));
+  };
+  if(engine==='browser' && !(canRecord() && canFallback)) return browserOnly();
   try {
     pending.stream = await navigator.mediaDevices.getUserMedia({audio:true});
     if (!active()) return release();
     const recorder = new MediaRecorder(pending.stream);
+    let fallbackReady, browserFailed=false;
+    const fallback=new Promise(resolve=>{fallbackReady=resolve;});
     const chunks = [];
     recorder.ondataavailable = event => chunks.push(event.data);
     recorder.onerror = () => fail('Не удалось записать звук. Проверь микрофон.');
+    pending.unblock=fallbackReady;
     recorder.onstop = async () => {
+      pending.browser?.stop();
       release();
       if (!active()) return;
       clearTimeout(pending.timer);
       pending.phase = 'processing';
       render();
       try {
+        if(engine==='browser') {
+          await fallback;
+          if(!active() || document.hidden) return;
+          pending.phase='fallback';
+          render();
+        }
         const bytes = await new Blob(chunks,{type:recorder.mimeType}).arrayBuffer();
         const context = new OfflineAudioContext(1,1,16000);
         const buffer = await context.decodeAudioData(bytes);
@@ -1357,11 +1417,17 @@ async function recordSpeech() {
         const samples = buffer.getChannelData(0).subarray(0,96000);
         let text, switched = false;
         if (localModel) {
-          try { text = await device.transcribe(samples); }
+          try {
+            if(!device.deviceReady()) await device.prepare('',null,true);
+            if(!active()) return;
+            text = await device.transcribe(samples);
+          }
           catch {
             if (!active() || controller.signal.aborted || document.hidden) return;
             if (!canFallback || !hasServer()) return fail('Не удалось распознать речь на устройстве. Попробуй ещё раз.');
-            switched = preferServer = true;
+            switched=true;
+            selectDevice(false);
+            modelError='Не удалось запустить Whisper. Попробуй загрузить модель заново.';
             pending.phase = 'fallback';
             render();
           }
@@ -1376,12 +1442,7 @@ async function recordSpeech() {
         }
         if (!active()) return;
         if (!spokenForm(text)) return fail('Не удалось расслышать. Попробуй ещё раз.');
-        const term = current.cards[current.index].term;
-        current.voice = {heard:text,matched:spokenForm(text) === spokenForm(term),
-          notice:switched ? 'Ответ распознал сервер Luma.' : ''};
-        stopListening();
-        render();
-        cue(current.voice.matched ? 'right' : 'miss','.feedback');
+        finish({heard:text},switched || browserFailed ? 'Ответ распознал сервер Luma.' : '');
       } catch (e) {
         fail(e.name==='TimeoutError' || e.name==='AbortError' ? 'Распознавание заняло слишком много времени. Попробуй ещё раз.' :
           e instanceof Error && e.name==='Error' ? e.message : 'Не удалось обработать запись. Попробуй ещё раз.');
@@ -1393,8 +1454,25 @@ async function recordSpeech() {
       if (recorder.state === 'recording') recorder.stop();
     };
     pending.timer = setTimeout(pending.done,5000);
-    render();
+    if(engine==='browser') {
+      pending.browser=browserAttempt(pending.stream.getAudioTracks()[0],finish,()=>{
+        if(!active()) return;
+        current.browserUnavailable=true;
+        browserFailed=true;
+        fallbackReady();
+        if(pending.phase==='recording') {
+          pending.phase='server-recording';
+          render();
+        }
+      });
+    }
+    if(active()) render();
   } catch (e) {
+    if(!active()) return;
+    if(engine==='browser' && !['NotAllowedError','SecurityError'].includes(e.name)) {
+      release();
+      return browserOnly();
+    }
     fail(e.name === 'NotAllowedError' ? micPermissionHint() : 'Микрофон недоступен. Попробуй самопроверку.');
   }
 }
@@ -1403,17 +1481,13 @@ function speakingRound() {
   const card = round.cards[round.index];
   const { heard, matched, error, manual, notice } = round.voice || {};
   const listening = Boolean(listener);
-  const recorder = canRecord();
-  const self = manual || (!recorder && !SpeechInput);
-  const needsModel = recorder && onDevice() && !device.deviceReady();
-  const waitingForModel=needsModel && !serverDuringDownload();
-  const hint = onDevice() ? (needsModel ? (serverDuringDownload() ?
-    'Пока скачивается модель, запись распознаёт сервер Luma. Аудио не сохраняется.' :
-    modelProgress!==null ? 'Дождись загрузки или выбери самопроверку.' : 'Для проверки на устройстве подготовь Whisper.') :
-    hasServer() && allowFallback ? 'Запись до 5 секунд. На распознавание на устройстве даём 10 секунд.' :
-    'До 5 секунд. Запись остаётся на устройстве.') :
-    'До 5 секунд. Запись отправится на сервер Luma для распознавания. Аудио не сохраняется.';
-  const status = {fallback:'Устройство не справилось. Распознаю эту запись на сервере Luma…',loading:'Подготавливаю модель…',permission:'Разреши доступ к микрофону…',recording:'Слушаю… До 5 секунд.',processing:'Распознаю речь…'}[listener?.phase] || 'Слушаю…';
+  const engine=voiceEngine();
+  const self = manual || engine==='manual';
+  const hint = engine==='browser' ? 'Браузер может передать звук своему сервису распознавания.' :
+    engine==='device' ? 'Распознавание на устройстве · до 5 секунд.' :
+    'Запись до 5 секунд отправится на сервер Luma без сохранения.';
+  const status = {fallback:'Проверяем запись на сервере Luma…',permission:'Разреши доступ к микрофону…',
+    recording:'Слушаю… До 5 секунд.','server-recording':'Слушаю… Проверит сервер Luma.',processing:'Распознаю речь…'}[listener?.phase] || 'Слушаю…';
   const next = round.index + 1 === round.cards.length ? 'К результатам' : 'Дальше';
   return `<div class="lesson voice">
     <header><h1>Произношение</h1><strong>${round.index+1} из ${round.cards.length}</strong></header>
@@ -1424,24 +1498,21 @@ function speakingRound() {
       <p class="ipa">${escape(card.ipa)}</p>
       <p>${escape(card.translation)}</p>
       ${!listening && window.speechSynthesis ? `<button class="button secondary" data-action="speak" data-id="${card.id}">${svg('sound',18)} Послушать</button>` : ''}
-      ${modelProgress!==null ? `<div class="model-progress"><small>Подготовка Whisper · ${modelProgress}%</small><progress data-model-progress aria-label="Загрузка модели" value="${modelProgress}" max="100"></progress></div>` : ''}
       <div role="status">
         ${notice ? `<p class="field-hint">${escape(notice)}</p>` : ''}
         ${error ? `<p class="field-hint">${escape(error)}</p>` : ''}
         ${heard ? `<div class="feedback ${matched ? 'is-right' : 'is-wrong'}">${matched ? 'Совпало!' : 'Не совпало.'} Распознано «${escape(heard)}»</div>` : ''}
         ${self ? '<p class="field-hint">Самопроверка. Произнеси слово и оцени, как получилось.</p>' :
-          listening ? `<p data-voice-progress>${status}</p>` : !heard && recorder ? `<p class="field-hint">${hint}</p>` : !heard && !error ? '<p class="field-hint">Сравним распознанный текст со словом. Браузер может отправить звук в свой сервис распознавания.</p>' : ''}
+          listening ? `<p data-voice-progress>${status}</p>` : !heard ? `<p class="field-hint">${hint}</p>` : ''}
       </div>
     </section>
     <div class="voice-actions">
-      ${!self && !listening && recorder && onDevice() && hasServer() ? `<label class="field-hint checkbox"><input type="checkbox" id="voice-fallback" ${allowFallback?'checked':''}> Разрешить серверу Luma распознавать речь во время загрузки модели и при сбоях</label>` : ''}
+      ${!listening && !manual && canRecord() && hasServer() && (engine!=='server' || SpeechInput) ? `<label class="field-hint checkbox"><input type="checkbox" id="voice-fallback" ${allowFallback?'checked':''}> При сбое разрешить проверку записи на сервере Luma</label>` : ''}
       ${self ? button('Нужно повторить','voice-miss','close','secondary') + button('Получилось','voice-pass','check') :
-        listening ? (listener.phase === 'recording' ? button('Готово','voice-done','check') : '') + button('Отменить','voice-stop','close','secondary') :
-        (waitingForModel && modelProgress!==null ? '' :
-          button(waitingForModel ? 'Подготовить модель' : heard || error ? 'Ещё попытка' : 'Произнести','voice-start','mic',heard ? 'secondary' : 'primary')) +
+        listening ? (['recording','server-recording'].includes(listener.phase) ? button('Готово','voice-done','check') : '') + button('Отменить','voice-stop','close','secondary') :
+        button(heard || error ? 'Ещё попытка' : 'Произнести','voice-start','mic',heard ? 'secondary' : 'primary') +
         (heard ? button(next,'voice-next','arrow') : button('Самопроверка','voice-self',null,'secondary'))}
-      ${!self && !listening && !heard && recorder && hasDevice() && hasServer() && modelProgress===null ? button(onDevice() ? 'Перейти на сервер' : 'На устройстве','voice-engine',null,'secondary') : ''}
-      ${self && (recorder || SpeechInput) ? button('Вернуть микрофон','voice-auto','mic','secondary') : ''}
+      ${manual && engine!=='manual' ? button('Вернуть микрофон','voice-auto','mic','secondary') : ''}
     </div>
     ${button('Выйти','finish','back','exit-round')}
   </div>`;
@@ -1458,44 +1529,8 @@ app.addEventListener('change', event => {
 function listen() {
   if (listener) return;
   silence();
-  if (canRecord()) return recordSpeech();
-  window.speechSynthesis?.cancel();
-  const current = round;
-  const term = spokenForm(current.cards[current.index].term);
-  const attempt = {};
-  listener = attempt;
-  current.voice = {};
-  const finish = voice => {
-    if (listener !== attempt || current !== round) return;
-    stopListening();
-    current.voice = voice;
-    render();
-    if (voice.heard) cue(voice.matched ? 'right' : 'miss','.feedback');
-  };
-  const silent = 'Не удалось расслышать. Попробуй ещё раз.';
-  try {
-    const input = attempt.input = new SpeechInput();
-    input.lang = 'en-GB';
-    input.continuous = false;
-    input.interimResults = false;
-    input.onresult = event => {
-      const heard = event.results[0][0].transcript.trim();
-      finish(heard ? {heard, matched:Boolean(term) && spokenForm(heard) === term} : {error:silent});
-    };
-    input.onerror = event => finish({error:({
-      'not-allowed':micPermissionHint(),
-      'service-not-allowed':'Браузер не разрешил распознавание речи.',
-      'audio-capture':'Микрофон недоступен. Проверь подключение.',
-      'network':'Сервис браузера недоступен. Попробуй самопроверку.',
-      'no-speech':silent,
-    })[event.error] || 'Не удалось распознать речь. Попробуй самопроверку.'});
-    input.onend = () => finish({error:silent});
-    attempt.timer = setTimeout(() => finish({error:silent}), 20000);
-    input.start();
-    render();
-  } catch {
-    finish({error:'Не удалось включить микрофон. Попробуй самопроверку.'});
-  }
+  const engine=voiceEngine();
+  if(engine!=='manual') return recordSpeech(engine);
 }
 
 function pauseVoice() {
@@ -1712,7 +1747,6 @@ function render() {
   </div>`;
   updateCodeTimer();
   if (screen==='profile') loadBoardNames();
-  if (!modelOffered && round?.mode==='voice') restoreVoice();
 }
 function navigate(name, startingRound = false) {
   if (!pages[name]) return;
@@ -2012,24 +2046,15 @@ document.addEventListener('click', async event => {
       finally { form.querySelectorAll('button').forEach(b => b.disabled = false); }
       return;
     }
+    if (screen==='profile' && action==='voice-download') return prepareVoice();
+    if (screen==='profile' && action==='voice-default') {
+      selectDevice(false);
+      return render();
+    }
     if (action.startsWith('voice-') && round?.mode === 'voice') {
       if (round.saving) return;
-      if (action === 'voice-download' || action === 'voice-server') {
-        dialog.close();
-        preferServer=action==='voice-server';
-        round.voice={};
-        if(preferServer) return render();
-        return prepareVoice();
-      }
       if (action === 'voice-done') return listener?.done?.();
       if (action === 'voice-start') return listen();
-      if (action === 'voice-engine') {
-        if (listener) return;
-        preferServer = !preferServer;
-        round.voice = {};
-        render();
-        return offerVoiceModel();
-      }
       if (['voice-stop','voice-self','voice-auto'].includes(action)) {
         pauseVoice();
         round.voice = {manual:action === 'voice-self'};

@@ -39,12 +39,6 @@ function run(data,timeout,progress) {
     } catch { fail(); }
   });
 }
-export async function savedModel() {
-  try {
-    const cache=await caches.open('luma-speech-v1');
-    return (await cache.keys()).length>0;
-  } catch { return false; }
-}
 export const prepare = (auth,progress,cacheOnly=false) => run({auth,cacheOnly},20000,progress);
 export const transcribe = samples => run({samples},10000);
 export const cancelDevice = () => cancel?.();
