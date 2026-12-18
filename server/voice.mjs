@@ -70,7 +70,9 @@ export function localSpeech(model = existsSync(tinyPath) ? tinyPath : './data/vo
     return schedule(user, async () => {
       try {
         const text = await new Promise((resolve,reject) => {
-          const proc = execFile('/usr/bin/nice',['-n','5',binary,'-m',model,'-l','en','-nt','-ng','-t','1','-f','-'],
+          // A non-dash basename keeps stdout segments enabled on 1.9.6.
+          // No file output format is selected, including on older CLI builds.
+          const proc = execFile('/usr/bin/nice',['-n','5',binary,'-m',model,'-l','en','-nt','-ng','-t','1','-of','luma','-f','-'],
             {timeout:25000,killSignal:'SIGKILL',maxBuffer:65536,env:{PATH:process.env.PATH,OMP_NUM_THREADS:'1',OPENBLAS_NUM_THREADS:'1'}},
             (err,out) => err ? reject(err) : resolve(out));
           proc.stdin.on('error',() => proc.kill());

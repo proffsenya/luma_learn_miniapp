@@ -19,19 +19,36 @@ cmake -S whisper.cpp-1.9.6 -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LI
   -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_BUILD_SERVER=OFF \
   -DGGML_OPENMP=OFF -DGGML_NATIVE=ON -DGGML_CCACHE=OFF
 cmake --build build --target whisper-cli --parallel 1
-build/bin/whisper-cli -m ggml-tiny.en.bin -l en -nt -ng -t 1 -f - < whisper.cpp-1.9.6/samples/jfk.wav > result.txt
-grep -qi 'country' result.txt
+# With stdin, whisper.cpp 1.9.6 otherwise inherits "-" as the output name
+# and disables segment printing. No output file format is enabled.
+sample=whisper.cpp-1.9.6/samples/jfk.wav
+check_audio() {
+  local n=$1
+  if ! nice -n 5 build/bin/whisper-cli -m ggml-tiny.en.bin -l en -nt -ng -t 1 -of luma -f - \
+      < "$sample" > "result-$n.txt" 2>"timings-$n.txt"; then
+    echo "Не удалось запустить тест Whisper $n" >&2
+    tail -n 10 "timings-$n.txt" >&2
+    return 1
+  fi
+  if ! grep -qi 'country' "result-$n.txt"; then
+    echo "Whisper не распознал тестовую запись $n. Полученный текст:" >&2
+    head -c 500 "result-$n.txt" >&2
+    tail -n 10 "timings-$n.txt" >&2
+    return 1
+  fi
+}
+echo 'Проверяю распознавание тестовой записи'
+check_audio 0
 echo 'Проверка двух одновременных распознаваний на тестовом аудио'
 start=$SECONDS
-for n in 1 2; do
-  nice -n 5 build/bin/whisper-cli -m ggml-tiny.en.bin -l en -nt -ng -t 1 -f - \
-    < whisper.cpp-1.9.6/samples/jfk.wav > "result-$n.txt" 2>"timings-$n.txt" &
-  jobs[$n]=$!
-done
-for n in 1 2; do
-  wait "${jobs[$n]}"
-  grep -qi 'country' "result-$n.txt"
-done
+check_audio 1 &
+first=$!
+check_audio 2 &
+second=$!
+failed=0
+wait "$first" || failed=1
+wait "$second" || failed=1
+if ((failed)); then exit 1; fi
 echo "Две записи обработаны за $((SECONDS-start)) с"
 
 dest=/opt/luma/data/voice
