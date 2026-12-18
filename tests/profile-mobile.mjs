@@ -205,3 +205,43 @@ test('В полночь серия остывает, после цели мен�
   }
   assert.match(await p.innerText('.streak-details'),/Серия прервалась/);
 });
+
+test('Владелец примеряет цвета и состояния панды без изменения настоящей серии',async t=>{
+  const app=await createApp({local:true});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(()=>app.close());
+  const browser=await chromium.launch({channel:'chrome'});
+  t.after(()=>browser.close());
+  const p=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:320,height:690}});
+  p.setDefaultTimeout(5000);
+  const writes=[];
+  p.on('request',r=>{if(r.method()!=='GET') writes.push(r.url());});
+  await p.route('https://telegram.org/**',r=>r.abort());
+  await p.goto('http://127.0.0.1:'+app.address().port);
+  await p.tap('[data-action=nav-profile]');
+  const actual=await p.innerText('.streak-link');
+  await p.tap('[data-action=owner]');
+  await p.tap('.owner-streak summary');
+  const stage=p.locator('.streak-stage');
+  for(const [n,tone] of [[1,'orange'],[3,'red'],[7,'rose'],[14,'violet'],[30,'gold'],[100,'mint']]){
+    await p.tap('[data-tier="'+n+'"]');
+    assert.equal(await stage.getAttribute('data-fire'),tone);
+    assert.equal(await stage.locator('img').getAttribute('src'),'/pip.webp');
+  }
+  await p.getByLabel('Дней подряд',{exact:true}).fill('29');
+  assert.equal(await stage.getAttribute('data-fire'),'violet');
+  await p.tap('[data-step="1"]');
+  assert.equal(await stage.getAttribute('data-fire'),'gold');
+  await p.tap('[data-phase=cold]');
+  assert.equal(await stage.locator('.ice-crystal').count(),1);
+  assert.equal(await stage.locator('img').getAttribute('src'),'/pip-cold.webp');
+  await p.tap('[data-phase=lost]');
+  assert.equal(await stage.getAttribute('data-fire'),'lost');
+  assert.match(await stage.innerText(),/0 дней/);
+  await p.tap('[data-phase=lit]');
+  assert.match(await stage.innerText(),/30 дней/);
+  assert.equal(await p.innerText('.streak-link'),actual);
+  assert.ok(await p.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.deepEqual(writes,[]);
+});

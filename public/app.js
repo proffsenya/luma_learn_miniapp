@@ -207,8 +207,8 @@ function streakLook({current,todayDone,best}) {
   return {phase,color,label};
 }
 
-function streakFire(size) {
-  const {phase}=streakLook(state.streak);
+function streakFire(size,streak=state.streak) {
+  const {phase}=streakLook(streak);
   return `<span class="fire-symbol" aria-hidden="true">${svg('flame',size)}${phase==='cold'?
     '<svg class="ice-crystal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 4l3 3 3-3M9 20l3-3 3 3M4 11l4-1-1-4M17 18l-1-4 4-1M4 13l4 1-1 4M17 6l-1 4 4 1"/></svg>':''}</span>`;
 }
@@ -228,8 +228,8 @@ function updateFire() {
   if(cardPanda) cardPanda.outerHTML=streakPanda();
 }
 
-function streakPanda(snow=false) {
-  const {phase}=streakLook(state.streak);
+function streakPanda(snow=false,streak=state.streak) {
+  const {phase}=streakLook(streak);
   const cold=phase==='cold',sad=cold || phase==='lost';
   return `<img class="streak-panda" src="/${sad?'pip-cold':'pip'}.webp" alt="">
     ${cold && snow?'<span class="frost-dust" aria-hidden="true">❄︎<i>✦</i><b>❄︎</b></span>':''}`;
@@ -1180,6 +1180,48 @@ function ownerAnalytics(box,{daily,reports}) {
   draw();
 }
 
+function setupStreakPreview(box) {
+  const field=box.querySelector('input');
+  const stage=box.querySelector('.streak-stage');
+  const steps=box.querySelectorAll('[data-step]');
+  let days=Math.max(1,state.streak.current);
+  let phase='lit';
+  function draw() {
+    const streak={current:phase==='lost'?0:days,todayDone:phase==='lit',best:days};
+    const {color,label}=streakLook(streak);
+    const tone=phase==='cold'?'Ледяной':phase==='lost'?'Погасший':streakTiers.find(t=>t[1]===color)[2];
+    const count=streak.current+' '+plural(streak.current,['день','дня','дней']);
+    stage.dataset.fire=color;
+    stage.innerHTML=`<div class="daily">
+      <span class="streak-flame ${streak.todayDone?'is-lit':''}">${streakFire(44,streak)}</span>
+      <strong>${count}</strong><span>${label}</span>
+      ${streakPanda(true,streak)}
+    </div>
+    <div class="tone-label">${tone} огонёк</div>`;
+    for(const b of box.querySelectorAll('[data-phase]')) b.setAttribute('aria-pressed',String(phase===b.dataset.phase));
+    for(const b of box.querySelectorAll('[data-tier]')) b.setAttribute('aria-pressed',String(phase==='lit' && days===+b.dataset.tier));
+    steps[0].disabled=days<=1;
+    steps[1].disabled=days>=Number(field.max);
+  }
+  function select(n) {
+    days=n;
+    if(phase==='lost') phase='lit';
+    draw();
+  }
+  field.value=days;
+  field.oninput=()=>{if(field.value && field.validity.valid) select(field.valueAsNumber);};
+  field.onchange=()=>{field.value=days;};
+  box.onclick=event=>{
+    const b=event.target.closest('button');
+    if(!b || b.disabled) return;
+    if(b.dataset.phase) {phase=b.dataset.phase;draw();}
+    if(b.dataset.step) select(days+Number(b.dataset.step));
+    if(b.dataset.tier) {phase='lit';select(Number(b.dataset.tier));}
+    field.value=days;
+  };
+  draw();
+}
+
 function setupLevelTable(box) {
   const input=box.querySelector('input');
   const [prev,next]=box.querySelectorAll('button');
@@ -1231,6 +1273,24 @@ async function ownerPanel(){
         <small>Учитываем раунды, начатые за период. В парах старт — первое нажатие на плитку. В карточках финиш — просмотр последней карточки, в блице — итог по таймеру. В других режимах нужно пройти все задания. Верность ответов на завершение не влияет. Старые раунды без названия режима объединены в «Практику без разбивки» и учитывались с первого ответа.</small>
       </details>
     </details>
+    <details class="owner-streak">
+      <summary>Панда и огонёк</summary>
+      <div class="streak-stage" aria-live="polite" aria-atomic="true"></div>
+      <div class="report-switch" role="group" aria-label="Состояние серии">
+        <button type="button" data-phase="lit">Цель взята</button>
+        <button type="button" data-phase="cold">Новый день</button>
+        <button type="button" data-phase="lost">Пропуск</button>
+      </div>
+      <div class="streak-controls">
+        <button type="button" class="icon-button" data-step="-1" aria-label="На день меньше">${svg('back',18)}</button>
+        <input aria-label="Дней подряд" type="number" inputmode="numeric" min="1" max="99999">
+        <button type="button" class="icon-button" data-step="1" aria-label="На день больше">${svg('arrow',18)}</button>
+      </div>
+      <div class="streak-tiers" role="group" aria-label="Цвет по дням">
+        ${streakTiers.map(([days,color,name])=>`<button type="button" data-fire="${color}" data-tier="${days}" aria-label="${days} ${plural(days,['день','дня','дней'])}, ${name} огонёк">${svg('flame',21)}${days}</button>`).join('')}
+      </div>
+      <small>Выбери цвет или введи число дней. Предпросмотр не меняет твою серию.</small>
+    </details>
     <details class="owner-levels">
       <summary>Уровни и опыт</summary>
       <small>Переход показывает, сколько XP нужно набрать с предыдущего уровня. Всего — сколько XP нужно с начала игры.</small>
@@ -1262,6 +1322,7 @@ async function ownerPanel(){
   const panel=dialog.querySelector('.owner-panel');
   ownerAnalytics(panel.querySelector('.owner-report'),data.analytics);
   setupLevelTable(panel.querySelector('.owner-levels'));
+  setupStreakPreview(panel.querySelector('.owner-streak'));
   const input=panel.querySelector('textarea'),preview=panel.querySelector('[data-template-preview]'),status=panel.querySelector('[role=status]');
   let kind='streak';
   preview.textContent=data.templates[kind];
