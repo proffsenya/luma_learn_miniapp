@@ -10,6 +10,8 @@ test('мобильный импорт после повторного откры
   const viewed=[];
   let frameReads=0;
   const server=await createApp({local:true,apiKey:'test',holstClient:{
+  cachedPreview:(user,b,id)=>id===frame ? JSON.stringify({width:200,height:100,
+    addresses:['https://storage-edge.app.holst.so/test'],parts:[{kind:'image',asset:0,x:0,y:0,width:200,height:100}]}) : undefined,
   quickPreview:async(user,b,id)=>{
     viewed.push(id);
     return {width:300,height:180,images:[],partial:true,
@@ -71,8 +73,17 @@ test('мобильный импорт после повторного откры
   assert.equal(frameReads,2);
   assert.equal(await p.locator('input[name=frame]:checked').inputValue(),left);
   assert.equal(await p.locator('input[type=search]').inputValue(),'327');
+  const pendingImage=Promise.withResolvers();
+  await p.route('**/preview-image',async route=>{
+    await pendingImage.promise;
+    await route.fulfill({json:{image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII='}});
+  });
   await p.fill('input[type=search]','26');
   await p.getByRole('button',{name:/Превью, 26/}).click();
+  await p.locator('.snapshot-canvas canvas').waitFor();
+  assert.ok(await p.locator('.frame-viewer .primary').isEnabled());
+  assert.equal(await p.locator('.snapshot-tools [role=status]').innerText(),'Загружаем картинки…');
+  pendingImage.resolve();
   await p.locator('.snapshot-canvas img').waitFor();
   assert.match(await p.locator('.snapshot-canvas img').getAttribute('src'),/^data:image\/jpeg/);
   await p.getByRole('button',{name:'Полный снимок Holst'}).click();

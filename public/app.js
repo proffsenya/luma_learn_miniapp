@@ -419,7 +419,7 @@ async function lessonPost(action,body) {
 }
 const wordCount = n => n+' '+plural(n,['слово','слова','слов']);
 // The fast preview uses Holst coordinates and only raster images, never board HTML.
-async function drawFrame({width,height,parts,images}) {
+async function drawFrame({width,height,parts,images},intermediate=false) {
   const scale=1400/Math.max(width,height);
   const surface=document.createElement('canvas');
   surface.width=Math.max(1,Math.round(width*scale));
@@ -430,6 +430,7 @@ async function drawFrame({width,height,parts,images}) {
   ctx.fillRect(0,0,width,height);
   const decoded=await Promise.all(images.map(async src=>{
     if(!src) return null;
+    if(src instanceof Image) return src;
     const image=new Image();
     image.src=src;
     await image.decode();
@@ -480,25 +481,58 @@ async function drawFrame({width,height,parts,images}) {
     lines.forEach((line,i)=>ctx.fillText(line,x+(note?w/2:pad),y+h/2+(i-(lines.length-1)/2)*lineHeight,inner));
     ctx.restore();
   }
-  return surface.toDataURL('image/jpeg',.9);
+  return intermediate ? surface : surface.toDataURL('image/jpeg',.9);
 }
 
 function frameViewer(row,list,submit) {
   const cache=new Map();
-  let pending;
-  async function picture(id,full) {
-    if (pending) await pending.catch(()=>{});
+  async function picture(id,full,active,paint) {
     const cached=cache.get(id);
     if (cached && (!full || !cached.quick)) return cached;
-    pending=lessonPost('snapshot',{id:row.id,frame:id,quick:!full});
-    try {
-      const {image,layout}=await pending;
-      const result={src:layout?await drawFrame(layout):image,quick:Boolean(layout),partial:layout?.partial};
-      cache.delete(id);
-      if(cache.size>=8) cache.delete(cache.keys().next().value);
-      cache.set(id,result);
-      return result;
-    } finally {pending=null;}
+    const body={id:row.id,frame:id};
+    const refreshing=frameRefresh;
+    let fast=!full && await lessonPost('preview-layout',body);
+    if(fast?.miss && refreshing) {
+      await refreshing;
+      if(!active()) return;
+      fast=await lessonPost('preview-layout',body);
+    }
+    if(!active()) return;
+    let result;
+    if(fast.layout) {
+      const {layout,count,version}=fast;
+      layout.images=[];
+      let next=0,loaded=0;
+      async function worker() {
+        while(active() && next<count) {
+          const index=next++;
+          try {
+            const {image}=await lessonPost('preview-image',{...body,index,version});
+            if(!image || !active()) continue;
+            const decoded=new Image();
+            decoded.src=image;
+            await decoded.decode();
+            layout.images[index]=decoded;
+            loaded++;
+          } catch { continue; }
+          if(active() && loaded<count) paint(await drawFrame(layout,true));
+        }
+      }
+      if(count) paint(await drawFrame(layout,true));
+      await Promise.all(Array.from({length:Math.min(count,4)},worker));
+      if(!active()) return;
+      if(count && !loaded && !layout.parts.some(p=>p.text))
+        throw new Error('Не удалось загрузить картинки. Попробуй полный снимок Holst.');
+      result={src:await drawFrame(layout),quick:true,partial:layout.partial || loaded<count};
+      if(loaded<count) return result;
+    } else {
+      const {image,layout}=await lessonPost('snapshot',{...body,quick:!full});
+      result={src:layout?await drawFrame(layout):image,quick:Boolean(layout),partial:layout?.partial};
+    }
+    cache.delete(id);
+    if(cache.size>=8) cache.delete(cache.keys().next().value);
+    cache.set(id,result);
+    return result;
   }
   list.addEventListener('click',event=>{
     const trigger=event.target.closest('[data-snapshot]');
@@ -525,24 +559,26 @@ function frameViewer(row,list,submit) {
     close.onclick=()=>viewer.close();
     viewer.onclose=()=>viewer.remove();
     fullButton.onclick=()=>draw(true);
+    const status=viewer.querySelector('.snapshot-tools [role=status]');
+    let revision=0;
     async function draw(full=false) {
+      const currentRevision=++revision;
+      const active=()=>viewer.open && revision===currentRevision;
       fullButton.hidden=true;
       const current=options[index];
       const id=current.dataset.snapshot;
       const title=current.dataset.title;
       viewer.querySelector('h2').textContent=title;
-      viewer.querySelector('[role=status]').textContent=group?'Вариант '+(index+1)+' из '+options.length:'';
+      status.textContent=group?'Вариант '+(index+1)+' из '+options.length:'';
       prev.hidden=next.hidden=!group;
-      prev.disabled=next.disabled=choose.disabled=true;
+      prev.disabled=index===0;
+      next.disabled=index===options.length-1;
+      choose.disabled=false;
       canvas.classList.remove('zoomed');
       canvas.innerHTML=`<p class="field-hint" role="status">${full?'Загружаем полный снимок из Holst…':'Открываем превью…'}</p>`;
       try {
         const image=new Image();
         image.alt=title;
-        const result=await picture(id,full);
-        image.src=result.src;
-        await image.decode();
-        if(!viewer.open) return;
         const zoom=document.createElement('button');
         zoom.type='button';
         zoom.setAttribute('aria-label','Увеличить превью');
@@ -552,17 +588,26 @@ function frameViewer(row,list,submit) {
           zoom.setAttribute('aria-label',enlarged?'Уменьшить превью':'Увеличить превью');
           if(!enlarged) canvas.scrollTo(0,0);
         };
-        canvas.replaceChildren(zoom);
+        const prefix=status.textContent+(group?' · ':'');
+        const result=await picture(id,full,active,surface=>{
+          if(!active()) return;
+          zoom.replaceChildren(surface);
+          if(!zoom.isConnected) canvas.replaceChildren(zoom);
+          status.textContent=prefix+'Загружаем картинки…';
+        });
+        if(!active()) return;
+        image.src=result.src;
+        await image.decode();
+        if(!active()) return;
+        zoom.replaceChildren(image);
+        if(!zoom.isConnected) canvas.replaceChildren(zoom);
         fullButton.hidden=!result.quick;
-        viewer.querySelector('[role=status]').textContent+=(group?' · ':'')+(result.partial?'Упрощённое превью':'Нажми для увеличения');
+        status.textContent=prefix+(result.partial?'Упрощённое превью':'Нажми для увеличения');
       } catch(error) {
-        if(!viewer.open) return;
+        if(!active()) return;
+        status.textContent='';
         canvas.innerHTML=`<div>${err(error.message)}<button type="button" class="button secondary">Повторить</button></div>`;
         canvas.querySelector('button').onclick=()=>draw(true);
-      } finally {
-        prev.disabled=index===0;
-        next.disabled=index===options.length-1;
-        choose.disabled=false;
       }
     }
     prev.onclick=()=>{index--;draw();};

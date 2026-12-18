@@ -580,9 +580,9 @@ dialog:has(.owner-panel) h2 { font-size: 19px; }
 .snapshot-canvas { overflow: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--background); text-align: center; max-height: 55dvh; }
 .snapshot-canvas > p, .snapshot-canvas > div { padding: 30px 12px; }
 .snapshot-canvas > button { display: block; width: 100%; padding: 0; border: none; background: white; cursor: zoom-in; }
-.snapshot-canvas img { display: block; width: 100%; max-height: 55dvh; object-fit: contain; }
+.snapshot-canvas :is(img,canvas) { display: block; width: 100%; max-height: 55dvh; object-fit: contain; }
 .snapshot-canvas.zoomed > button { width: max-content; cursor: zoom-out; }
-.snapshot-canvas.zoomed img { width: auto; max-height: none; min-width: 150vw; }
+.snapshot-canvas.zoomed :is(img,canvas) { width: auto; max-height: none; min-width: 150vw; }
 .snapshot-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0; }
 .snapshot-tools span { flex: 1; text-align: center; font-size: 13px; color: var(--muted); }
 .full-snapshot { color: var(--blue); background: transparent; border: 0; min-height: 44px; width: 100%; font-size: 14px; font-weight: 600; }
