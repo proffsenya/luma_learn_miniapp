@@ -1,3 +1,10 @@
+// Level n starts after 100 + 150 + ... + 50*n XP.
+export function levelProgress(xp) {
+  const completed=Math.floor((Math.sqrt(9+4*xp/25)-3)/2);
+  const start=25*completed*(completed+3);
+  return {level:completed+1,earned:xp-start,required:100+50*completed};
+}
+
 export function shuffle(items) {
   for (let i = items.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));

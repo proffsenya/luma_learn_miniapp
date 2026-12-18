@@ -34,3 +34,30 @@ test('Контакты в профиле открывают поддержку �
     await p.close();
   }
 });
+
+test('Пары на главной сохраняют прокрутку до последнего ответа',async t=>{
+  const app=await createApp({local:true});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(()=>app.close());
+  const browser=await chromium.launch({channel:'chrome'});
+  t.after(()=>browser.close());
+  const p=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:360,height:580}});
+  const url='http://127.0.0.1:'+app.address().port;
+  await p.route('https://telegram.org/**',r=>r.abort());
+  for(const [term,translation] of [['one','один'],['two','два'],['three','три']])
+    await p.request.post(url+'/api/cards',{data:{term,translation}});
+  await p.goto(url);
+  await p.waitForSelector('.tiles');
+  await p.evaluate(()=>document.querySelector('.pair-game').scrollIntoView({block:'center'}));
+  const y=await p.evaluate(()=>scrollY);
+  assert.ok(y>0);
+  for(let i=1;i<=3;i++){
+    await p.tap('.tile[data-value=term][data-id="'+i+'"]');
+    await p.tap('.tile[data-value=translation][data-id="'+i+'"]');
+    await p.waitForSelector(i===3?'.won-round':'.tile.solved[data-id="'+i+'"]');
+    assert.equal(await p.evaluate(()=>scrollY),y);
+  }
+  assert.match(await p.innerText('.record'),/28 XP/);
+  assert.match(await p.innerText('.daily'),/Цель достигнута/);
+});

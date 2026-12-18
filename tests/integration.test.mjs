@@ -1248,3 +1248,35 @@ test('Шифрование Holst переносит старую сессию, �
   await writeFile(file,bytes);
   await assert.rejects(reopened.run(id,()=>assert.fail('Подмена')));
 });
+
+test('Уровни требуют 100, 150, 200 XP и далее',async()=>{
+  const {levelProgress}=await import('../public/practice.js');
+  let xp=0;
+  for(let n=1;n<100;n++){
+    const required=100+(n-1)*50;
+    assert.deepEqual(levelProgress(xp),{level:n,earned:0,required});
+    xp+=required;
+    assert.equal(levelProgress(xp-1).level,n);
+  }
+});
+
+test('Раунды без верных ответов не приносят XP, включая блиц',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const server=await createApp({local:true});
+  t.after(()=>server.emit('close'));
+  const post=async(path,body)=>(await request(server,'POST','/api/'+path,{},body)).body;
+  await post('cards',{term:'apple',translation:'яблоко'});
+  const miss=await post('review',{cardId:1,remembered:false,run:{id:'empty-round-1',size:1,step:0}});
+  assert.equal(miss.reward.finish,true);
+  assert.equal(miss.reward.gained,0);
+  for(const attempts of [0,1]) {
+    const {id}=await post('blitz/start',{});
+    if(attempts) await post('review',{cardId:1,blitz:true,choice:'груша',run:{id,size:0,step:0}});
+    t.mock.timers.tick(60001);
+    const end=await post('blitz/finish',{id});
+    assert.equal(end.attempts,attempts);
+    assert.equal(end.reward,undefined);
+  }
+  const done=await post('review',{cardId:1,remembered:true,run:{id:'first-hit-12',size:1,step:0}});
+  assert.equal(done.reward.xp,15);
+});

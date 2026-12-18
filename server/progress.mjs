@@ -1,16 +1,17 @@
+import {levelProgress} from '../public/practice.js';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from './deepseek.mjs';
 
 export const shiftDay = (day, offset) => new Date(Date.parse(day) + offset * 86400000).toISOString().slice(0,10);
-const level = xp => 1 + Math.floor(xp/100);
+const level = xp => levelProgress(xp).level;
 const conflict = () => new ApiError(409,'Раунд уже завершён или ответ был принят. Начни новую тренировку.');
 
-async function points(tx,user,day,hit,finish) {
+async function points(tx,user,day,hit,finish,eligible) {
   const {xp:before,prev} = await tx.one(`SELECT coalesce(sum(xp),0) xp,
     coalesce(max(combo) FILTER (WHERE day=$2),0) prev FROM game_days WHERE user_id=$1`,user,day);
   const combo = hit == null ? prev : hit ? prev+1 : 0;
   const bonus = hit ? ({3:3,5:5}[combo] || (combo%10===0 ? 10 : 0)) : 0;
-  const gained = (hit ? 5 : 0) + bonus + (finish ? 10 : 0);
+  const gained = (hit ? 5 : 0) + bonus + (finish && eligible ? 10 : 0);
   await tx.run(`INSERT INTO game_days(user_id,day,xp,combo,attempts,hits) VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT(user_id,day) DO UPDATE SET xp=game_days.xp+excluded.xp, combo=excluded.combo,
     attempts=game_days.attempts+excluded.attempts, hits=game_days.hits+excluded.hits`,
@@ -23,7 +24,7 @@ const create = (tx,user,id,kind,size) => tx.run(
 const getRun = (tx,user,id) => tx.one('SELECT * FROM game_runs WHERE user_id=$1 AND id=$2 FOR UPDATE',user,id);
 
 export async function score(tx,user,day,hit,meta,kind) {
-  let finish = false;
+  let finish = false, eligible=false;
   if (meta != null) {
     const {id,size,step} = meta;
     if (typeof id !== 'string' || !/^[a-z0-9-]{12,64}$/i.test(id) || !Number.isSafeInteger(step) ||
@@ -36,11 +37,12 @@ export async function score(tx,user,day,hit,meta,kind) {
     }
     if (!row || row.kind !== kind || row.done || row.steps !== step || row.size !== size) throw conflict();
     if (kind === 'blitz' && Date.now() >= row.started + 60000) throw new ApiError(409,'Время вышло.');
+    eligible = row.hits>0 || hit;
     finish = size > 0 && (kind === 'pairs' ? row.hits + Number(hit) : step+1) >= size;
     await tx.run('UPDATE game_runs SET steps=steps+1,hits=hits+$1,done=$2 WHERE user_id=$3 AND id=$4',
       Number(hit),Number(finish),user,id);
   }
-  return points(tx,user,day,hit,finish);
+  return points(tx,user,day,hit,finish,eligible);
 }
 
 export function progressStore(db) {
@@ -59,7 +61,7 @@ export function progressStore(db) {
         const result = {correct:row.hits,attempts:row.steps};
         if (!row.done) {
           await tx.run('UPDATE game_runs SET done=1 WHERE user_id=$1 AND id=$2',user,id);
-          if (row.steps) result.reward = await points(tx,user,day,null,true);
+          if (row.hits) result.reward = await points(tx,user,day,null,true,true);
         }
         return result;
       });

@@ -1,6 +1,6 @@
 import * as device from './voice-device.js';
 import {effects, unlockAudio, toggleEffect, silence, cue, enterTask, clearMotion, pauseEffects} from './effects.js';
-import {shuffle, exercises, gapFor, choices, needsPractice} from './practice.js';
+import {levelProgress, shuffle, exercises, gapFor, choices, needsPractice} from './practice.js';
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
@@ -232,6 +232,30 @@ function home() {
     </section></div>`;
 }
 
+function refreshPairs() {
+  const section=app.querySelector('.pair-game');
+  if(!section) return;
+  const y=window.scrollY;
+  const height=section.offsetHeight;
+  const template=document.createElement('template');
+  template.innerHTML=screen==='home' ? home() : pairGame();
+  const next=template.content.querySelector('.pair-game');
+  // Keep the surrounding page mounted and reserve the grid height on the win screen.
+  if(next.querySelector('.won-round')) next.style.minHeight=height+'px';
+  section.replaceWith(next);
+  if(screen==='home') {
+    for(const selector of ['.daily','.streak-card']) {
+      app.querySelector(selector)?.replaceWith(template.content.querySelector(selector));
+    }
+    const n=state.streak.current;
+    const link=app.querySelector('.streak-link');
+    const days=n+' '+plural(n,['день','дня','дней']);
+    link.innerHTML=svg('flame',36)+' '+days;
+    link.setAttribute('aria-label','Серия — '+days+'. Открыть серию на главной');
+  }
+  window.scrollTo(0,y);
+}
+
 async function pickPair(id, side) {
   const current = game;
   if (current.busy || current.solved.has(id)) return;
@@ -266,9 +290,9 @@ async function pickPair(id, side) {
     state.streak = result.streak;
     current.solved.add(id);
 
-    if (screen === 'home' || round?.mode === 'pairs') {
+    if (game===current && ((screen === 'home' && !round) || round?.mode === 'pairs')) {
       showReward(result,true);
-      render();
+      refreshPairs();
       const won = current.solved.size === current.cards.length;
       cue(result.newStudyDay ? 'goal' : won ? 'win' : 'right',won ? '.won-round' : `.tile[data-id="${id}"]`);
     }
@@ -907,13 +931,14 @@ function showReward(result, hit) {
 }
 
 function levelPanel() {
-  const {level,xp,combo} = state.progress;
+  const {xp,combo} = state.progress;
+  const {level,earned,required}=levelProgress(xp);
   return `<section class="panel levels">
-    <div class="level-head">${panda(true)}<div><h2>Уровень ${level}</h2><small>${xp} XP · до следующего ${100-xp%100} XP</small></div></div>
-    <progress value="${xp%100}" max="100" aria-label="Прогресс уровня"></progress>
+    <div class="level-head">${panda(true)}<div><h2>Уровень ${level}</h2><small>${xp} XP · до следующего ${required-earned} XP</small></div></div>
+    <progress value="${earned}" max="${required}" aria-label="Прогресс уровня"></progress>
     <div class="level-footer"><span>⚡ Комбо ×${combo}</span><span>❄️ ${state.streak.freezeReady ? 'Заморозка готова' : 'Снова '+shortDate(state.streak.refill)}</span></div>
     <details><summary>Как это работает</summary>
-    Каждые 100 XP открывают новый уровень. За правильный ответ даём 5 XP, за завершённый раунд ещё 10 XP. За 3, 5 и каждые 10 верных ответов подряд в течение дня добавляем 3, 5 и 10 XP соответственно. Ошибка обнуляет комбо.
+    До второго уровня нужно 100 XP. Каждый следующий переход стоит на 50 XP больше. За верный ответ даём 5 XP. Бонус 10 XP за завершение раунда получишь, если ответишь правильно хотя бы раз. За 3, 5 и каждые 10 верных ответов подряд в течение дня добавляем 3, 5 и 10 XP соответственно. Ошибка обнуляет комбо.
     <p>Заморозка автоматически защищает серию на один пропущенный день. Он не добавляет дней к серии. Заморозка восстанавливается через 7 дней.</p></details>
   </section>`;
 }
@@ -989,7 +1014,7 @@ function openGuide() {
     ['Прогресс', [
       ['flame','Дневная цель и серия','Выбери цель в профиле. За день нужно правильно ответить на заданное число разных слов. Одно слово учитывается только раз в день, даже в разных режимах. Если слов меньше цели, достаточно пройти весь словарь.',
         'Выполняй цель каждый день, чтобы продлить серию. Заморозка автоматически защитит один пропущенный день и восстановится через 7 дней.'],
-      ['sparkle','XP, уровни и комбо','За верный ответ получаешь 5 XP, за завершённый раунд ещё 10 XP. Каждые 100 XP открывают новый уровень. За 3, 5 и каждые 10 верных ответов подряд получаешь бонус. Ошибка сбрасывает комбо, но сохраняет прогресс дня.']
+      ['sparkle','XP, уровни и комбо','За верный ответ получаешь 5 XP. Если в раунде есть верный ответ, за завершение получишь ещё 10 XP. До второго уровня нужно 100 XP, затем 150, 200 и так далее. За 3, 5 и каждые 10 верных ответов подряд получаешь бонус. Ошибка сбрасывает комбо, но сохраняет прогресс дня.']
     ]]
   ];
   showDialog('Как пользоваться Luma', `<div class="guide">
@@ -1885,7 +1910,7 @@ document.addEventListener('click', async event => {
       return await load();
     }
     if (action === 'pair') return await pickPair(cardId, value);
-    if (action === 'pair-next') { game = newGame(); render(); return enterTask(); }
+    if (action === 'pair-next') { game = newGame(); refreshPairs(); return enterTask(); }
     if (action === 'home-reveal' || action === 'hint') {
       const card = document.querySelector('.study-card');
       if (card.querySelector('.turn').disabled) return;
