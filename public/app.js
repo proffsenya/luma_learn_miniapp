@@ -17,6 +17,8 @@ let stateRequest = 0;
 let lastStateJSON = '';
 
 const icons = {
+  support: '<path d="M3 13v-1a9 9 0 0 1 18 0v5a4 4 0 0 1-4 4h-4"/><rect x="3" y="11" width="4" height="7" rx="2"/><rect x="17" y="11" width="4" height="7" rx="2"/>',
+  group: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0 1 14 0M16 5a3.5 3.5 0 0 1 0 7m2 2a6 6 0 0 1 4 6"/>',
   mix: '<path d="M3 6h3c4 0 8 12 12 12h3m-3-3 3 3-3 3M3 18h3c1.5 0 3-2 4-4m4-5c1-2 2.5-3 4-3h3m-3-3 3 3-3 3"/>',
   gap: '<path d="M3 5h18M3 12h4m10 0h4M3 19h18M10 14h4"/>',
   mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>',
@@ -1093,6 +1095,14 @@ function profile() {
       <span class="source-icon">${svg('pages',22)}</span>
       <span>Как пользоваться Luma<small>Режимы, серия и XP</small></span>${svg('chevron',18)}
     </button>
+    <button class="guide-link" data-action="contact-support">
+      <span class="source-icon">${svg('support',22)}</span>
+      <span>Техподдержка<small>@luma_lang_bot</small></span>${svg('chevron',18)}
+    </button>
+    <button class="guide-link" data-action="contact-group">
+      <span class="source-icon">${svg('group',22)}</span>
+      <span>Группа Luma<small>@lumalearn</small></span>${svg('chevron',18)}
+    </button>
     ${notificationPanel()}
     ${levelPanel()}
     ${goalPicker()}
@@ -1745,6 +1755,14 @@ document.addEventListener('click', async event => {
     }
     if (action === 'subscription') return await subscription(control,value);
     if (action === 'guide') return openGuide();
+    if (action === 'contact-support' || action === 'contact-group') {
+      const url = action === 'contact-support' ? 'https://t.me/luma_lang_bot?start=support' : 'https://t.me/lumalearn';
+      if (telegram?.initData && telegram.openTelegramLink && telegram.isVersionAtLeast?.('6.1')) {
+        return telegram.openTelegramLink(url);
+      }
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
     if (action === 'jump-stats' || action === 'jump-holst') {
       document.querySelector(action === 'jump-stats' ? '.stats' : '.connection').scrollIntoView({block:'start'});
       return;

@@ -1,6 +1,7 @@
 import {securityLog} from './security.mjs';
 import {sessionKey} from './holst-vault.mjs';
 import {notifications} from './notifications.mjs';
+import {telegramSupport} from './telegram-support.mjs';
 import {connection} from '../scripts/local-postgres.mjs';
 import { gapFor } from '../public/practice.js';
 import { existsSync, createReadStream } from 'node:fs';
@@ -107,12 +108,13 @@ function parseSource(body) {
 }
 
 export async function createApp({
-  postgres, local = false, botToken, speech, ownerId, send,
+  postgres, local = false, botToken, speech, ownerId, send, supportSecret,
   holstClient, bridgeOwner, holstToken, apiKey, model, extract = createDeepSeek({ apiKey, model }),
 } = {}) {
   const store = await openStore(postgres ?? await connection(local));
   const security=securityLog(store.db);
   const alerts=notifications(store.db,{local,botToken,ownerId,send,streak:store.streak});
+  const support = !local && telegramSupport({botToken,ownerId,secret:supportSecret});
   const activeImports = new Map();
   const deviceSpeech = Boolean((local || speech) && existsSync(tinyPath) && existsSync(new URL('../public/whisper.wasm',import.meta.url)));
   const speechCooldown=new Map();
@@ -147,6 +149,14 @@ export async function createApp({
     if (local && req.headers.host && (!/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.host)
         || (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host))) {
       throw new ApiError(403, 'Открой Luma на этом компьютере.');
+    }
+    if (route === '/api/telegram/support') {
+      if (!support) throw new ApiError(404, 'Страница не найдена.');
+      if (req.method !== 'POST') throw new ApiError(405, 'Этот метод недоступен.');
+      if (!support.authorized(req.headers['x-telegram-bot-api-secret-token'])) {
+        throw new ApiError(401, 'Запрос не авторизован.');
+      }
+      return support.update(await readBody(req, 256000));
     }
     if (route === '/api/holst/queue' || route === '/api/holst/status' || route === '/api/holst/import' || route === '/api/holst/seen') {
       if (req.method !== 'POST') throw new ApiError(405, 'Этот метод недоступен.');
@@ -358,6 +368,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         sessionKey(local,env.HOLST_SESSION_KEY),env.HOLST_RUNTIME_DIR),
     botToken: env.TELEGRAM_BOT_TOKEN,
     ownerId: env.LUMA_OWNER_ID?.trim(),
+    supportSecret: env.LUMA_SUPPORT_WEBHOOK_SECRET?.trim(),
     bridgeOwner: env.HOLST_OWNER_TELEGRAM_ID?.trim(),
     holstToken: local && !process.argv.includes('--sync') ? undefined : env.HOLST_SYNC_TOKEN,
     apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-flash',
