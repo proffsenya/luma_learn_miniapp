@@ -165,7 +165,7 @@ function newGame() {
   }
   const translations = shuffle([...cards]);
   if (translations.length > 1 && translations.every((c,i) => c === cards[i])) translations.push(translations.shift());
-  return { run:newRun(cards.length), cards, translations, solved: new Set(), day: state.streak.week.find(d => d.today).day };
+  return { run:newRun(cards.length,'pairs'), cards, translations, solved: new Set(), day: state.streak.week.find(d => d.today).day };
 }
 
 function tile(card, side) {
@@ -259,6 +259,10 @@ function refreshPairs() {
 async function pickPair(id, side) {
   const current = game;
   if (current.busy || current.solved.has(id)) return;
+  if(!current.started) {
+    current.started=true;
+    trackRun(current.run);
+  }
   const first = current.selected;
   if (!first || first.side === side) {
     cue('tap');
@@ -310,6 +314,10 @@ function browseStep(step) {
   if (next<0 || next>=round.cards.length) return;
   window.speechSynthesis?.cancel();
   round.index = next;
+  if(next===round.cards.length-1 && !round.browsed) {
+    round.browsed=true;
+    trackRun(round.run,true);
+  }
   round.revealed = round.hinted = false;
   render();
   enterTask();
@@ -1057,7 +1065,7 @@ function notificationPanel(){
   if(!n) return '';
   return `${n.owner?`<button class="guide-link" data-action="owner" aria-haspopup="dialog">
     <span class="source-icon">${svg('sparkle',22)}</span>
-    <span>Панель владельца<small>Аудитория, уровни и рассылки</small></span>${svg('chevron',18)}</button>`:''}
+    <span>Панель владельца<small>Аналитика, уровни и рассылки</small></span>${svg('chevron',18)}</button>`:''}
     <section class="panel effect-settings alerts"><h2>Уведомления</h2>
     ${state.local&&!n.localEnabled?'<small>Подписки доступны при входе через Telegram. Для проверки открой панель владельца.</small>':
     `<small>${state.local?'Только тебе в Telegram по данным этого компьютера. Нажми «Старт» у бота. Luma должна быть запущена, а компьютер включён.':'Сообщения от бота по твоему местному времени.'}</small>
@@ -1074,6 +1082,66 @@ async function subscription(control,key){
     await post('/notifications',{key,enabled});
     await load();
   } finally {control.disabled=false;}
+}
+
+const trainingNames={
+  mix:'Микс',interval:'Повторение',pairs:'Найди пары',blitz:'Блиц',browse:'Карточки',
+  choice:'Выбор перевода',errors:'Работа над ошибками',voice:'Произношение',
+  write:'Письменный перевод',reverse:'Обратный перевод',listen:'Аудирование',
+  gap:'Пропущенное слово',practice:'Практика без разбивки'
+};
+
+function ownerAnalytics(box,{daily,reports}) {
+  const labels={active:'Активные',registrations:'Новые',returning:'Вернулись'};
+  const percent=(a,b)=>b?Math.round(100*a/b)+'%':'—';
+  const date=d=>d.slice(8)+'.'+d.slice(5,7);
+  let period=7,metric='active',selected=daily.length-1;
+  function chart() {
+    const days=daily.slice(-period);
+    const max=Math.max(...days.map(d=>d[metric]),1);
+    const index=selected-(daily.length-period);
+    const day=days[index];
+    const title=d=>date(d.day)+' · '+(d.tracked?labels[metric]+' · '+formatCount(d[metric])+
+      (metric==='returning' && d.active?' ('+percent(d.returning,d.active)+' активных)':''):'Нет данных');
+    box.querySelector('.usage-chart').innerHTML=days.map((d,i)=>{
+      const value=d[metric];
+      const h=value?Math.max(5,Math.round(96*value/max)):3;
+      return `<button type="button" data-day="${i}" aria-pressed="${index===i}" aria-label="${title(d)}" class="${!d.tracked?'unknown':value?'':'zero'}">
+        <svg viewBox="0 0 20 100" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="${98-h}" width="18" height="${h}" rx="2" fill="currentColor"/></svg></button>`;
+    }).join('');
+    box.querySelector('.usage-caption').textContent=title(day);
+    box.querySelector('.usage-dates').innerHTML=[0,Math.floor(period/2),period-1].map(i=>`<span>${date(days[i].day)}</span>`).join('');
+    for(const b of box.querySelectorAll('[data-metric]')) b.setAttribute('aria-pressed',String(b.dataset.metric===metric));
+  }
+  function draw() {
+    const {retention,modes}=reports[period];
+    for(const b of box.querySelectorAll('[data-period]')) b.setAttribute('aria-pressed',String(+b.dataset.period===period));
+    chart();
+    box.querySelector('.retention').innerHTML=retention.map(({offset,eligible,returned})=>
+      `<div><small>${offset===1?'На следующий день':'На 7-й день'}</small><b>${percent(returned,eligible)}</b><small>${eligible?returned+' из '+eligible:'Пока нет данных'}</small></div>`).join('');
+    const starts=modes.reduce((n,m)=>n+m.starts,0);
+    const done=modes.reduce((n,m)=>n+m.completed,0);
+    box.querySelector('.mode-report').innerHTML=starts?`
+      <div class="mode-total"><strong>${formatCount(starts)} ${plural(starts,['запуск','запуска','запусков'])}</strong><span>Завершено ${percent(done,starts)}</span></div>
+      <small>Полоска показывает долю запусков режима. Справа — процент завершения.</small>
+      ${modes.map(m=>`<div class="mode-stat">
+        <div><strong>${trainingNames[m.mode] || 'Другие'}</strong><b>${percent(m.completed,m.starts)}</b></div>
+        <progress max="${starts}" value="${m.starts}" aria-label="Доля запусков режима"></progress>
+        <small>Игроков — ${formatCount(m.users)} · Завершено ${formatCount(m.completed)} из ${formatCount(m.starts)}</small>
+      </div>`).join('')}`:'<small>За этот период тренировок пока нет.</small>';
+  }
+  box.onclick=event=>{
+    const b=event.target.closest('button');
+    if(!b) return;
+    if(b.dataset.period) {period=+b.dataset.period;selected=daily.length-1;draw();}
+    else if(b.dataset.metric) {metric=b.dataset.metric;chart();}
+    else if(b.dataset.day!==undefined) {
+      selected=daily.length-period+Number(b.dataset.day);
+      chart();
+      box.querySelector(`[data-day="${b.dataset.day}"]`).focus({preventScroll:true});
+    }
+  };
+  draw();
 }
 
 function setupLevelTable(box) {
@@ -1106,6 +1174,27 @@ async function ownerPanel(){
   showDialog('Панель владельца',`<div class="owner-panel">
     <div class="metrics">${[[data.total,'Всего'],[data.active,'За сутки'],[data.weekly,'За 7 дней'],[data.monthly,'За 30 дней'],[data.subscribers,'Новости']].map(([n,label])=>`<div><b>${n}</b>${label}</div>`).join('')}</div>
     <small>Уникальные аккаунты Telegram, открывавшие Luma. Локальный профиль не учитывается.</small>
+    <details class="owner-report">
+      <summary>Аналитика и тренировки</summary>
+      <div class="report-switch" role="group" aria-label="Период">
+        <button data-period="7">7 дней</button><button data-period="30">30 дней</button>
+      </div>
+      <h3>Аудитория по дням</h3>
+      <div class="report-switch" role="group" aria-label="Показатель">
+        <button data-metric="active">Активные</button><button data-metric="registrations">Новые</button><button data-metric="returning">Вернулись</button>
+      </div>
+      <div class="usage-caption" aria-live="polite"></div>
+      <div class="usage-chart"></div><div class="usage-dates"></div>
+      <small>Нажми на день, чтобы увидеть число аккаунтов. Новые впервые открыли Luma в этот день, вернувшиеся заходили и раньше. Даты по UTC.</small>
+      <h3>Возвращаемость</h3>
+      <div class="retention"></div>
+      <small>Доля новичков, которые снова открыли Luma ровно через 1 или 7 дней. Учитываем только завершившиеся дни возврата в выбранном периоде.</small>
+      <h3>Тренировки</h3>
+      <div class="mode-report"></div>
+      <details class="report-help"><summary>Как считаем тренировки</summary>
+        <small>Учитываем раунды, начатые за период. В парах старт — первое нажатие на плитку. В карточках финиш — просмотр последней карточки, в блице — итог по таймеру. В других режимах нужно пройти все задания. Верность ответов на завершение не влияет. Старые раунды без названия режима объединены в «Практику без разбивки» и учитывались с первого ответа.</small>
+      </details>
+    </details>
     <details class="owner-levels">
       <summary>Уровни и опыт</summary>
       <small>Переход показывает, сколько XP нужно набрать с предыдущего уровня. Всего — сколько XP нужно с начала игры.</small>
@@ -1135,6 +1224,7 @@ async function ownerPanel(){
     </div>`);
   dialog.scrollTop=0;
   const panel=dialog.querySelector('.owner-panel');
+  ownerAnalytics(panel.querySelector('.owner-report'),data.analytics);
   setupLevelTable(panel.querySelector('.owner-levels'));
   const input=panel.querySelector('textarea'),preview=panel.querySelector('[data-template-preview]'),status=panel.querySelector('[role=status]');
   let kind='streak';
@@ -1581,8 +1671,12 @@ window.addEventListener('pagehide', pauseVoice);
 const titles = {write:'Письменный перевод',reverse:'Обратный перевод',listen:'Аудирование',gap:'Пропущенное слово'};
 const audioAvailable = () => Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
 
-function newRun(size) {
-  return {size,id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),step:0};
+// The scoring endpoint also creates the run if the first answer wins the race.
+function trackRun(run,finished) {
+  post('/practice/run',{...run,finished}).catch(()=>{});
+}
+function newRun(size,mode) {
+  return {size,mode,id:Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''),step:0};
 }
 function runResult(current,result) {
   current.run.step++;
@@ -1856,7 +1950,8 @@ function begin(mode, cards) {
     exercises(cards,mode === 'errors' ? 'write' : mode,audioAvailable(),state.streak.target);
   cards = tasks.map(t => t.card);
   if (!cards.length) { notice('Нет слов для тренировки.'); return; }
-  round = { interval:mode==='cards',run:newRun(cards.length), xp:0, errors:mode==='errors', mode:tasks[0].mode, mix:mode === 'mix', tasks, marks: [], cards, index: 0, correct: 0, revealed: false, hinted: false, answer: '', feedback: null };
+  round = { interval:mode==='cards',run:newRun(cards.length,mode==='cards'?'interval':mode), xp:0, errors:mode==='errors', mode:tasks[0].mode, mix:mode === 'mix', tasks, marks: [], cards, index: 0, correct: 0, revealed: false, hinted: false, answer: '', feedback: null };
+  trackRun(round.run);
   navigate(round.interval ? 'home' : 'practice', true);
   enterTask();
 }
@@ -2062,7 +2157,8 @@ document.addEventListener('click', async event => {
       return enterTask();
     }
     if (action === 'browse') {
-      round = {mode:'browse',cards:[...state.cards],index:0,revealed:false,hinted:false};
+      round = {mode:'browse',run:newRun(state.cards.length,'browse'),cards:[...state.cards],index:0,revealed:false,hinted:false};
+      trackRun(round.run,round.cards.length===1);
       navigate('practice',true);
       return enterTask();
     }

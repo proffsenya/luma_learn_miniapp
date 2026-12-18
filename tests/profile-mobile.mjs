@@ -116,3 +116,40 @@ test('Панель владельца показывает переход и о�
   assert.ok(await p.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.ok(await p.innerText('[data-template-preview]'));
 });
+
+test('Мобильная аналитика меняет период, показатель и день без отправки уведомлений',async t=>{
+  const app=await createApp({local:true});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(()=>app.close());
+  const browser=await chromium.launch({channel:'chrome'});
+  t.after(()=>browser.close());
+  const p=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:320,height:700}});
+  p.setDefaultTimeout(6000);
+  const writes=[];
+  p.on('request',r=>{if(r.method()==='POST') writes.push(r.url());});
+  await p.route('https://telegram.org/**',r=>r.abort());
+  await p.route('**/api/owner/stats',async route=>{
+    const response=await route.fetch();
+    const json=await response.json();
+    const {daily,reports}=json.analytics;
+    daily.forEach((row,i)=>Object.assign(row,{tracked:true,active:i+1,registrations:1,returning:i}));
+    reports[30].modes=[{mode:'mix',starts:20,users:6,completed:15}];
+    reports[30].retention[0]={offset:1,eligible:5,returned:2};
+    await route.fulfill({response,json});
+  });
+  await p.goto('http://127.0.0.1:'+app.address().port);
+  await p.tap('[data-action=nav-profile]');
+  await p.tap('[data-action=owner]');
+  await p.tap('.owner-report > summary');
+  assert.equal(await p.locator('.usage-chart button').count(),7);
+  await p.tap('[data-period="30"]');
+  assert.equal(await p.locator('.usage-chart button').count(),30);
+  await p.tap('[data-metric="returning"]');
+  await p.tap('[data-day="10"]');
+  assert.match(await p.innerText('.usage-caption'),/Вернулись · 10/);
+  assert.match(await p.innerText('.retention'),/40%/);
+  assert.match(await p.innerText('.mode-stat'),/75%/);
+  assert.ok(await p.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.deepEqual(writes,[]);
+});
