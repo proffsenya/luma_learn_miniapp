@@ -588,3 +588,9 @@ dialog:has(.owner-panel) h2 { font-size: 19px; }
 .full-snapshot { color: var(--blue); background: transparent; border: 0; min-height: 44px; width: 100%; font-size: 14px; font-weight: 600; }
 .frame-search { display: grid; grid-template-columns: minmax(0,1fr) 44px; gap: 8px; }
 .frame-search .icon-button { width: 44px; height: 44px; color: var(--blue); }
+
+.model-info { display:flex; align-items:center; gap:12px; }
+.model-info small, .model-progress small { display:block; color:var(--muted); margin-top:4px; }
+.model-setup p { margin:0; line-height:1.45; }
+.model-progress { margin:14px 0; }
+.model-progress progress { display:block; width:100%; margin:6px 0; height:7px; }

@@ -39,8 +39,9 @@ test('Телефон, кеш модели и явное переключение
     await p.goto(url);
     await tap('nav-practice');
     await tap('review-voice');
-    await tap('voice-start');
-    await p.waitForSelector('[data-action=voice-start]');
+    if(!downloads) await tap('voice-download');
+    await p.locator('.voice [role=status]').filter({hasText:/На распознавание на устройстве/}).waitFor();
+    assert.equal(await p.locator('dialog[open]').count(),0);
     assert.match(await p.innerText('[role=status]'),/на устройстве/);
     assert.equal(downloads,1);
   }
@@ -85,6 +86,11 @@ test('Автопереход при сбое модели, отмена, зап�
     window.Worker=class {
       postMessage({samples}){
         const action=location.search.slice(1);
+        if(!samples && action==='downloading') {
+          this.onmessage({data:{percent:42}});
+          window.finishModel=()=>this.onmessage({data:{ready:true}});
+          return;
+        }
         if(samples && action==='hang') return;
         const data=samples ? (action==='silent'?{text:''}:{failed:true}) : action==='load'?{failed:true}:{ready:true};
         setTimeout(()=>this.onmessage({data}),10);
@@ -99,7 +105,8 @@ test('Автопереход при сбое модели, отмена, зап�
     await p.goto(url+'/?'+mode);
     await tap('nav-practice');
     await tap('review-voice');
-    await tap('voice-start');
+    await tap('voice-download');
+    await p.waitForSelector('[data-model-progress]',{state:'detached'});
     await p.waitForSelector('[data-action=voice-start]');
   }
   async function record(){
@@ -136,4 +143,19 @@ test('Автопереход при сбое модели, отмена, зап�
     assert.match(await status(),/Ответ распознал сервер/);
     assert.equal(uploads,mode==='error'?1:2);
   }
+  await p.goto(url+'/?downloading');
+  await tap('nav-practice');
+  await tap('review-voice');
+  assert.match(await p.innerText('dialog[open]'),/78 МБ/);
+  await tap('voice-download');
+  assert.equal(await p.locator('[data-model-progress]').getAttribute('value'),'42');
+  await p.uncheck('#voice-fallback');
+  assert.equal(await p.locator('[data-action=voice-start]').count(),0);
+  await p.check('#voice-fallback');
+  await record();
+  await p.waitForSelector('.feedback');
+  assert.equal(uploads,3);
+  await p.evaluate(()=>window.finishModel());
+  await p.waitForSelector('[data-model-progress]',{state:'detached'});
+  assert.match(await status(),/figure out/i);
 });

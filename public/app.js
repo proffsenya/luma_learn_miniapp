@@ -1243,27 +1243,60 @@ const hasDevice = () => state.deviceSpeech && device.supported();
 const hasServer = () => state.localSpeech || state.serverSpeech;
 const onDevice = () => hasDevice() && (!preferServer || !hasServer());
 
-async function prepareVoice() {
-  const current = round;
-  const pending = {phase:'loading',input:{abort:device.cancelDevice}};
-  listener = pending;
-  current.voice = {};
+let modelProgress=null, modelOffered=false;
+const serverDuringDownload=()=>modelProgress!==null && hasServer() && allowFallback;
+
+function offerVoiceModel() {
+  if(round?.mode!=='voice' || !canRecord() || !onDevice() || device.deviceReady() || modelProgress!==null || dialog.open) return;
+  modelOffered=true;
+  showDialog('Распознавание голоса',`<div class="form-stack model-setup">
+    <div class="model-info"><span class="source-icon">${svg('mic',24)}</span>
+      <div><strong>Whisper на устройстве</strong><small>78 МБ · лучше скачать по Wi-Fi</small></div></div>
+    <p>С моделью телефон сам распознаёт слова. Если модель уже сохранена, Luma откроет её из кеша.</p>
+    <p class="field-hint">${hasServer() && allowFallback ?
+      'Пока идёт загрузка, можешь тренироваться через сервер Luma. Записи отправляются на сервер без сохранения. Когда модель будет готова, следующие ответы проверит телефон.' :
+      'Пока идёт загрузка, доступна самопроверка. Оставь Luma открытой.'}</p>
+    ${button('Загрузить модель','voice-download','mic')}
+    ${hasServer() && allowFallback ? button('Продолжить на сервере','voice-server',null,'secondary') : button('Позже','close',null,'secondary')}
+  </div>`);
+}
+
+async function restoreVoice() {
+  if(!canRecord() || !onDevice() || device.deviceReady() || modelProgress!==null) return;
+  modelOffered=true;
+  const current=round;
+  const saved=await device.savedModel();
+  if(current!==round || round?.mode!=='voice' || dialog.open || listener || !onDevice() || round.voice?.manual) return;
+  if(saved) return prepareVoice(true);
+  offerVoiceModel();
+}
+
+async function prepareVoice(cacheOnly=false) {
+  if(modelProgress!==null || device.deviceReady()) return;
+  modelProgress=0;
   render();
   try {
     await device.prepare(telegram?.initData ?? '',percent=>{
-      if (listener !== pending) return;
-      pending.percent = percent;
-      const status = app.querySelector('[data-voice-progress]');
-      if (status) status.textContent = 'Загружаю модель… ' + percent + '%';
-    });
+      modelProgress=percent;
+      const progress=app.querySelector('[data-model-progress]');
+      if(progress) {
+        progress.value=percent;
+        progress.previousElementSibling.textContent='Подготовка Whisper · '+percent+'%';
+      }
+    },cacheOnly);
   } catch {
-    if (listener !== pending || round !== current) return;
-    if (hasServer() && allowFallback) {
-      preferServer = true;
-      current.voice = {notice:'Модель не загрузилась. Переключились на сервер Luma.'};
-    } else current.voice = {error:'Модель не загрузилась. Попробуй ещё раз или выбери другой способ.'};
+    if(cacheOnly) {
+      modelProgress=null;
+      if(!listener && !round?.voice?.manual) offerVoiceModel();
+      return;
+    }
+    const fallback=hasServer() && allowFallback;
+    if(fallback) preferServer=true;
+    const message=fallback?'Модель не загрузилась. Переключились на сервер Luma.':'Модель не загрузилась. Попробуй ещё раз.';
+    if(round?.mode==='voice' && !listener) round.voice={...round.voice,notice:message};
   } finally {
-    if (listener === pending) { listener = undefined; render(); }
+    modelProgress=null;
+    if(round?.mode==='voice' && !listener) render();
   }
 }
 
@@ -1278,9 +1311,9 @@ function micPermissionHint() {
 
 async function recordSpeech() {
   const current = round;
-  const localModel = onDevice();
+  const localModel = onDevice() && !serverDuringDownload();
   const canFallback = localModel && allowFallback && hasServer();
-  if (localModel && !device.deviceReady()) return prepareVoice();
+  if (localModel && !device.deviceReady()) return offerVoiceModel();
   const pending = {phase:'permission'};
   listener = pending;
   window.speechSynthesis?.cancel();
@@ -1370,7 +1403,10 @@ function speakingRound() {
   const recorder = canRecord();
   const self = manual || (!recorder && !SpeechInput);
   const needsModel = recorder && onDevice() && !device.deviceReady();
-  const hint = onDevice() ? (needsModel ? 'Для распознавания на устройстве нужна модель (78 МБ). Если она уже в кеше, повторная загрузка не нужна.' :
+  const waitingForModel=needsModel && !serverDuringDownload();
+  const hint = onDevice() ? (needsModel ? (serverDuringDownload() ?
+    'Пока скачивается модель, запись распознаёт сервер Luma. Аудио не сохраняется.' :
+    modelProgress!==null ? 'Дождись загрузки или выбери самопроверку.' : 'Для проверки на устройстве подготовь Whisper.') :
     hasServer() && allowFallback ? 'Запись до 5 секунд. На распознавание на устройстве даём 10 секунд.' :
     'До 5 секунд. Запись остаётся на устройстве.') :
     'До 5 секунд. Запись отправится на сервер Luma для распознавания. Аудио не сохраняется.';
@@ -1385,6 +1421,7 @@ function speakingRound() {
       <p class="ipa">${escape(card.ipa)}</p>
       <p>${escape(card.translation)}</p>
       ${!listening && window.speechSynthesis ? `<button class="button secondary" data-action="speak" data-id="${card.id}">${svg('sound',18)} Послушать</button>` : ''}
+      ${modelProgress!==null ? `<div class="model-progress"><small>Подготовка Whisper · ${modelProgress}%</small><progress data-model-progress aria-label="Загрузка модели" value="${modelProgress}" max="100"></progress></div>` : ''}
       <div role="status">
         ${notice ? `<p class="field-hint">${escape(notice)}</p>` : ''}
         ${error ? `<p class="field-hint">${escape(error)}</p>` : ''}
@@ -1394,12 +1431,13 @@ function speakingRound() {
       </div>
     </section>
     <div class="voice-actions">
-      ${!self && !listening && recorder && onDevice() && hasServer() ? `<label class="field-hint checkbox"><input type="checkbox" id="voice-fallback" ${allowFallback?'checked':''}> При сбое или задержке отправить запись на сервер Luma</label>` : ''}
+      ${!self && !listening && recorder && onDevice() && hasServer() ? `<label class="field-hint checkbox"><input type="checkbox" id="voice-fallback" ${allowFallback?'checked':''}> Разрешить серверу Luma распознавать речь во время загрузки модели и при сбоях</label>` : ''}
       ${self ? button('Нужно повторить','voice-miss','close','secondary') + button('Получилось','voice-pass','check') :
         listening ? (listener.phase === 'recording' ? button('Готово','voice-done','check') : '') + button('Отменить','voice-stop','close','secondary') :
-        button(needsModel ? 'Подготовить модель' : heard || error ? 'Ещё попытка' : 'Произнести','voice-start','mic',heard ? 'secondary' : 'primary') +
+        (waitingForModel && modelProgress!==null ? '' :
+          button(waitingForModel ? 'Подготовить модель' : heard || error ? 'Ещё попытка' : 'Произнести','voice-start','mic',heard ? 'secondary' : 'primary')) +
         (heard ? button(next,'voice-next','arrow') : button('Самопроверка','voice-self',null,'secondary'))}
-      ${!self && !listening && !heard && recorder && hasDevice() && hasServer() ? button(onDevice() ? 'Перейти на сервер' : 'На устройстве','voice-engine',null,'secondary') : ''}
+      ${!self && !listening && !heard && recorder && hasDevice() && hasServer() && modelProgress===null ? button(onDevice() ? 'Перейти на сервер' : 'На устройстве','voice-engine',null,'secondary') : ''}
       ${self && (recorder || SpeechInput) ? button('Вернуть микрофон','voice-auto','mic','secondary') : ''}
     </div>
     ${button('Выйти','finish','back','exit-round')}
@@ -1671,6 +1709,7 @@ function render() {
   </div>`;
   updateCodeTimer();
   if (screen==='profile') loadBoardNames();
+  if (!modelOffered && round?.mode==='voice') restoreVoice();
 }
 function navigate(name, startingRound = false) {
   if (!pages[name]) return;
@@ -1972,13 +2011,21 @@ document.addEventListener('click', async event => {
     }
     if (action.startsWith('voice-') && round?.mode === 'voice') {
       if (round.saving) return;
+      if (action === 'voice-download' || action === 'voice-server') {
+        dialog.close();
+        preferServer=action==='voice-server';
+        round.voice={};
+        if(preferServer) return render();
+        return prepareVoice();
+      }
       if (action === 'voice-done') return listener?.done?.();
       if (action === 'voice-start') return listen();
       if (action === 'voice-engine') {
         if (listener) return;
         preferServer = !preferServer;
         round.voice = {};
-        return render();
+        render();
+        return offerVoiceModel();
       }
       if (['voice-stop','voice-self','voice-auto'].includes(action)) {
         pauseVoice();

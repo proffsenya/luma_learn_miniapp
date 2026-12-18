@@ -11,7 +11,7 @@ async function verified(bytes) {
   return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('') === sha;
 }
 
-async function model(auth) {
+async function model(auth,cacheOnly) {
   let cache;
   try {
     cache = await caches.open('luma-speech-v1');
@@ -22,6 +22,7 @@ async function model(auth) {
       await cache.delete(key);
     }
   } catch { /* Private WebViews can disable storage. */ }
+  if (cacheOnly) throw Error();
   const response = await fetch('/api/speech/model',{headers:{'X-Telegram-Init-Data':auth},redirect:'error'});
   if (!response.ok) throw Error();
   const reader = response.body.getReader();
@@ -41,9 +42,9 @@ async function model(auth) {
   return bytes;
 }
 
-async function init(auth) {
+async function init(auth,cacheOnly) {
   engine = await createWhisper({printErr:()=>{}});
-  const bytes = await model(auth);
+  const bytes = await model(auth,cacheOnly);
   const ptr = engine._malloc(size);
   if (!ptr) throw Error();
   try {
@@ -77,6 +78,6 @@ function recognize(samples) {
 self.onmessage = async ({data}) => {
   try {
     if (data.samples) postMessage({text:recognize(data.samples)});
-    else { await init(data.auth); postMessage({ready:true}); }
+    else { await init(data.auth,data.cacheOnly); postMessage({ready:true}); }
   } catch { postMessage({failed:true}); }
 };
