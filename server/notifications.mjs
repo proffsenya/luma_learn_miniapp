@@ -8,7 +8,7 @@ const templates={
   review:'🧠 Пора повторить слова. Открой «Сегодня» → «Повторение» в Luma.',
   words:'📚 В твоём словаре Luma появились новые слова. Загляни в «Практику» → «Карточки».'
 };
-const flags={streak:'streak',review:'review',news:'news',words:'words_since IS NOT NULL'};
+const flags={lesson:'words_since IS NOT NULL',streak:'streak',review:'review',news:'news',words:'words_since IS NOT NULL'};
 const prefs='streak,review,news,words_since IS NOT NULL AS words';
 const zoneOf=value=>{
   try {return new Intl.DateTimeFormat('en',{timeZone:value||'UTC'}).resolvedOptions().timeZone;}
@@ -24,10 +24,10 @@ export function notifications(db,{local,botToken,ownerId,send,streak}) {
   const canTest=Boolean(target && botToken);
   const audience=local ? "user_id='local'" : "user_id ~ '^[1-9][0-9]*$'";
   const owner=id=>local ? id==='local' : id===target;
-  const deliver=send || (async (chat_id,text)=>{
+  const deliver=send || (async (chat_id,text,reply_markup)=>{
     const res=await fetch('https://api.telegram.org/bot'+botToken+'/sendMessage',{
       method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),
-      body:JSON.stringify({chat_id,text,link_preview_options:{is_disabled:true}})
+      body:JSON.stringify({chat_id,text,reply_markup,link_preview_options:{is_disabled:true}})
     });
     return res.json();
   });
@@ -118,9 +118,14 @@ export function notifications(db,{local,botToken,ownerId,send,streak}) {
     let status='cancelled',retry=0;
     const enabled=await db.one('SELECT zone FROM notification_settings WHERE user_id=$1 AND '+flags[kind],id);
     const completed=enabled&&kind==='streak'&&await db.one('SELECT 1 FROM study_days WHERE user_id=$1 AND day=$2',id,batch);
-    if(enabled&&!completed&&(kind==='news'||(now-item.created<3600000 && studyDay(enabled.zone)===batch))){
+    const lesson=kind==='lesson' && !local && await db.one(`SELECT 1 FROM lessons l JOIN cli_boards b ON b.student=l.student AND b.board=l.board
+      JOIN lesson_watch w ON w.binding=b.id WHERE l.student=$1 AND draft=$2`,id,batch);
+    if(enabled&&!completed&&(lesson||kind==='news'||(now-item.created<3600000 && studyDay(enabled.zone)===batch))){
       try {
-        const result=await deliver(local?target:id,message);
+        const markup=lesson ? {inline_keyboard:[['Посмотреть слова','Пропустить'].map((text,i)=>({
+          text,web_app:{url:(process.env.LUMA_PUBLIC_URL||'https://lumalearn.pro')+'/?lesson='+batch+(i?'&skip=1':'')}
+        }))]} : undefined;
+        const result=await deliver(local?target:id,message,markup);
         status=result.ok?'sent':'failed';
         if(result.error_code===429){
           retry=Date.now()+1000*(Number(result.parameters?.retry_after)||30);

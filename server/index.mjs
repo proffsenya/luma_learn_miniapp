@@ -128,7 +128,7 @@ export async function createApp({
     try { return await job; } finally { activeImports.delete(bucket); }
   }
 
-  const cli = holstClient && cliService(holstClient, store, importSource, () => Boolean(apiKey));
+  const cli = holstClient && cliService(holstClient, store, importSource, () => Boolean(apiKey), extract);
   // A desktop session is private to its owner. Other accounts use their own Holst login.
   const owner = local ? 'local' : bridgeOwner;
   const bridgeEnabled = !cli && Boolean(owner && holstToken?.length >= 32);

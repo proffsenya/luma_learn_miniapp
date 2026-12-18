@@ -77,19 +77,23 @@ export function vault(root,key,runtime){
   return {
     work,has,
     saveLogin(id,dir){save(id,readFileSync(join(dir,'session')));},
-    async run(id,command){
-      const dir=work(id),session=join(dir,'session');
+    async run(id,command,{readOnly=false}={}){
+      // A metadata query must not overwrite the session or the current frame's offline cache.
+      const dir=readOnly ? join(workRoot,randomUUID()) : work(id),session=join(dir,'session');
       mkdirSync(dir,{mode:0o700,recursive:true});
       const plain=has(id)?decrypt(id,readFileSync(file(id))):null;
       try {
         if(plain) writeFileSync(session,plain,{flag:'wx',mode:0o600});
         const result=await command(dir);
-        if(existsSync(session)){
+        if(!readOnly && existsSync(session)){
           const updated=readFileSync(session);
           if(!plain?.equals(updated)) save(id,updated);
         }
         return result;
-      } finally {rmSync(session,{force:true});}
+      } finally {
+        if(readOnly) rmSync(dir,{recursive:true,force:true});
+        else rmSync(session,{force:true});
+      }
     },
   };
 }

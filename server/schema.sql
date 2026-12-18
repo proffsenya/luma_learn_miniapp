@@ -78,3 +78,31 @@ CREATE TABLE IF NOT EXISTS security_events (
   bucket BIGINT NOT NULL, kind TEXT NOT NULL, last_seen BIGINT NOT NULL,
   attempts BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(bucket,kind)
 );
+
+CREATE TABLE IF NOT EXISTS lessons (
+  student TEXT REFERENCES users(id), board TEXT, frame TEXT, title TEXT NOT NULL,
+  draft TEXT UNIQUE, candidates JSONB NOT NULL DEFAULT '[]',
+  added INTEGER NOT NULL DEFAULT 0, updated BIGINT NOT NULL,
+  PRIMARY KEY(student,board,frame)
+);
+CREATE TABLE IF NOT EXISTS lesson_undo (
+  student TEXT PRIMARY KEY REFERENCES users(id), batch TEXT NOT NULL, board TEXT NOT NULL,
+  frame TEXT NOT NULL, title TEXT NOT NULL, records JSONB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lesson_watch (
+  binding TEXT PRIMARY KEY REFERENCES cli_boards(id) ON DELETE CASCADE,
+  snapshot JSONB, due BIGINT NOT NULL DEFAULT 0, error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS lesson_materials (
+  student TEXT REFERENCES users(id), board TEXT, digest TEXT, cards JSONB NOT NULL,
+  PRIMARY KEY(student,board,digest)
+);
+
+ALTER TABLE cli_boards ADD COLUMN IF NOT EXISTS board_name TEXT;
+ALTER TABLE cli_boards ADD COLUMN IF NOT EXISTS name_retry_at BIGINT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS holst_frame_lists (
+  binding TEXT PRIMARY KEY REFERENCES cli_boards(id) ON DELETE CASCADE,
+  frames JSONB NOT NULL, updated BIGINT NOT NULL
+);

@@ -28,7 +28,7 @@ async function award(tx,user,day,cardId) {
     SELECT $1,$2,id,created FROM cards WHERE deck=$3 AND id=$4 ON CONFLICT DO NOTHING`,user,day,personalDeck(user),cardId);
   return completeIfReady(tx,user,day);
 }
-async function add(tx,deck,card,origin,now=Date.now()) {
+export async function insertCard(tx,deck,card,origin,now=Date.now()) {
   return tx.run(`INSERT INTO cards(deck,term_key,term,translation,ipa,example,alternatives,origin,created,phrasal)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(deck,term_key) DO NOTHING`,
     deck,normalize(card.term),card.term,card.translation,card.ipa,card.example,JSON.stringify(card.alternatives),origin,now,Number(Boolean(card.phrasal)));
@@ -68,7 +68,7 @@ export async function openStore(config) {
           count,target,goal:summary.todayDone ? count : Math.min(target,size)};
       });
     },
-    add: (deck,card,origin) => add(db,deck,card,origin),
+    add: (deck,card,origin) => insertCard(db,deck,card,origin),
     deleteCard: (deck,id) => db.run('DELETE FROM cards WHERE deck=$1 AND id=$2',deck,id),
     async patch(deck,id,card) {
       try {
@@ -89,7 +89,7 @@ export async function openStore(config) {
         if (prior) return {...prior,added:0,duplicate:true};
         const now=Date.now();
         let added=0;
-        for (const card of cards) added+=await add(tx,deck,card,origin,now);
+        for (const card of cards) added+=await insertCard(tx,deck,card,origin,now);
         await tx.run('INSERT INTO imports VALUES($1,$2,$3,$4,$5)',deck,hash,cards.length,added,now);
         return {found:cards.length,added,duplicate:false};
       });

@@ -87,8 +87,8 @@ async function load({ background = false } = {}) {
 }
 
 function canRefresh() {
-  if ([...app.querySelectorAll('[data-form="board"] input, [data-form^="holst-"] input')].some(x => x.value)) return false;
-  return !game?.busy && !document.hidden && !dialog.open && !round &&
+  if ([...app.querySelectorAll('[data-form="board"] input, [data-form^="holst-"] input:not([type=checkbox])')].some(x => x.value)) return false;
+  return !game?.busy && !document.hidden && !document.querySelector("dialog[open]") && !round &&
     !document.activeElement?.matches('input, textarea, select');
 }
 
@@ -409,62 +409,381 @@ function holstSteps(h) {
 }
 
 const formatCount = n => n.toLocaleString('ru-RU');
-function holstStatus(b) {
-  if (b.running) {
-    if (b.cancelling) return 'Останавливаем после текущего материала…';
-    return b.processed ? 'Обработано материалов — ' + formatCount(b.processed) : 'Читаем доску…';
+let frameRefresh;
+async function lessonPost(action,body) {
+  if (frameRefresh && ['snapshot','analyze','frames'].includes(action)) await frameRefresh;
+  return post('/personal-holst/'+action,body);
+}
+const wordCount = n => n+' '+plural(n,['слово','слова','слов']);
+// The fast preview uses Holst coordinates and only raster images, never board HTML.
+async function drawFrame({width,height,parts,images}) {
+  const scale=1400/Math.max(width,height);
+  const surface=document.createElement('canvas');
+  surface.width=Math.max(1,Math.round(width*scale));
+  surface.height=Math.max(1,Math.round(height*scale));
+  const ctx=surface.getContext('2d');
+  ctx.scale(scale,scale);
+  ctx.fillStyle='#fff';
+  ctx.fillRect(0,0,width,height);
+  const decoded=await Promise.all(images.map(async src=>{
+    if(!src) return null;
+    const image=new Image();
+    image.src=src;
+    await image.decode();
+    return image;
+  }));
+  for (const {kind,x,y,width:w,height:h,asset,text,color} of parts) {
+    if (kind==='image') {
+      if(decoded[asset]) ctx.drawImage(decoded[asset],x,y,w,h);
+      else {
+        ctx.fillStyle='#e6ebf2';
+        ctx.fillRect(x,y,w,h);
+      }
+      continue;
+    }
+    const note=kind==='sticker';
+    const pad=note?Math.min(w,h)*.07:0;
+    if(note || kind==='shape' || kind==='file') {
+      ctx.fillStyle=color || (note?'#fff1a7':'#eff3fa');
+      ctx.fillRect(x,y,w,h);
+    }
+    if(!text) continue;
+    const inner=w-2*pad;
+    let size=Math.min((h-2*pad)*.82,Math.sqrt(inner*h*1.35/text.length),note?w*.24:w);
+    let lines;
+    for(let i=0;i<10;i++) {
+      ctx.font=size+'px sans-serif';
+      lines=[];
+      for(const paragraph of text.split('\n')) {
+        let line='';
+        for(const word of paragraph.split(/\s+/)) {
+          const next=line?line+' '+word:word;
+          if(line && ctx.measureText(next).width>inner) { lines.push(line); line=word; }
+          else line=next;
+        }
+        lines.push(line);
+      }
+      if(lines.length*size*1.15<=h-2*pad || i===9) break;
+      size*=.85;
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x,y,w,h);
+    ctx.clip();
+    ctx.fillStyle=kind==='text' && color ? color : '#192138';
+    ctx.textBaseline='middle';
+    ctx.textAlign=note?'center':'left';
+    const lineHeight=Math.min(size*1.15,(h-2*pad)/lines.length);
+    lines.forEach((line,i)=>ctx.fillText(line,x+(note?w/2:pad),y+h/2+(i-(lines.length-1)/2)*lineHeight,inner));
+    ctx.restore();
   }
-  const date = new Date(b.last_sync).toLocaleString('ru', {dateStyle:'short',timeStyle:'short'});
-  const summary = b.added === null ? 'Подключена' :
-    b.processed === 0 && !b.error && !b.added ? 'Новых материалов нет' :
-    (b.processed == null ? '' : 'Обработано материалов — ' + formatCount(b.processed) + ' · ') +
-      'Добавлено слов — ' + formatCount(b.added);
-  return escape(summary + ' · ' + date + (b.error ? ' · ' + b.error : ''));
+  return surface.toDataURL('image/jpeg',.9);
 }
 
-function importAllDialog(board) {
-  showDialog('Импортировать всю доску?', `<form data-form="import-all" data-id="${board.id}" class="form-stack">
-    <p class="field-hint">Проверим все фреймы и материалы за их пределами, включая новые.${board.remaining ? ' С момента подключения осталось проверить до ' + formatCount(board.remaining) + ' исходных материалов.' : ''}</p>
-    <p class="field-hint"><strong>Распознавание в DeepSeek платное.</strong> На большой доске импорт может занять много времени. Можно остановить его и продолжить позже. Твои правки и прогресс сохранятся.</p>
-    <div class="form-error"></div><button class="button primary">Начать импорт</button>
-  </form>`);
+function frameViewer(row,list,submit) {
+  const cache=new Map();
+  let pending;
+  async function picture(id,full) {
+    if (pending) await pending.catch(()=>{});
+    const cached=cache.get(id);
+    if (cached && (!full || !cached.quick)) return cached;
+    pending=lessonPost('snapshot',{id:row.id,frame:id,quick:!full});
+    try {
+      const {image,layout}=await pending;
+      const result={src:layout?await drawFrame(layout):image,quick:Boolean(layout),partial:layout?.partial};
+      cache.delete(id);
+      if(cache.size>=8) cache.delete(cache.keys().next().value);
+      cache.set(id,result);
+      return result;
+    } finally {pending=null;}
+  }
+  list.addEventListener('click',event=>{
+    const trigger=event.target.closest('[data-snapshot]');
+    if(!trigger) return;
+    const group=trigger.closest('.frame-group');
+    const options=group?[...group.querySelectorAll('[data-snapshot]')]:[trigger];
+    const viewer=document.createElement('dialog');
+    viewer.className='frame-viewer';
+    viewer.setAttribute('aria-labelledby','snapshot-title');
+    viewer.innerHTML=`<div class="dialog-header"><h2 id="snapshot-title"></h2>
+      <button type="button" class="icon-button" aria-label="Закрыть превью">${svg('close')}</button></div>
+      <div class="snapshot-canvas"></div>
+      <div class="snapshot-tools">
+        <button type="button" class="icon-button" aria-label="Предыдущий вариант">${svg('back')}</button>
+        <span role="status"></span>
+        <button type="button" class="icon-button" aria-label="Следующий вариант">${svg('arrow')}</button>
+      </div>
+      <button type="button" class="button primary">Выбрать фрейм</button>
+      <button type="button" class="full-snapshot" hidden>Полный снимок Holst</button>`;
+    document.body.append(viewer);
+    const [close,prev,next,choose,fullButton]=viewer.querySelectorAll('button');
+    const canvas=viewer.querySelector('.snapshot-canvas');
+    let index=options.indexOf(trigger);
+    close.onclick=()=>viewer.close();
+    viewer.onclose=()=>viewer.remove();
+    fullButton.onclick=()=>draw(true);
+    async function draw(full=false) {
+      fullButton.hidden=true;
+      const current=options[index];
+      const id=current.dataset.snapshot;
+      const title=current.dataset.title;
+      viewer.querySelector('h2').textContent=title;
+      viewer.querySelector('[role=status]').textContent=group?'Вариант '+(index+1)+' из '+options.length:'';
+      prev.hidden=next.hidden=!group;
+      prev.disabled=next.disabled=choose.disabled=true;
+      canvas.classList.remove('zoomed');
+      canvas.innerHTML=`<p class="field-hint" role="status">${full?'Загружаем полный снимок из Holst…':'Открываем превью…'}</p>`;
+      try {
+        const image=new Image();
+        image.alt=title;
+        const result=await picture(id,full);
+        image.src=result.src;
+        await image.decode();
+        if(!viewer.open) return;
+        const zoom=document.createElement('button');
+        zoom.type='button';
+        zoom.setAttribute('aria-label','Увеличить превью');
+        zoom.append(image);
+        zoom.onclick=()=>{
+          const enlarged=canvas.classList.toggle('zoomed');
+          zoom.setAttribute('aria-label',enlarged?'Уменьшить превью':'Увеличить превью');
+          if(!enlarged) canvas.scrollTo(0,0);
+        };
+        canvas.replaceChildren(zoom);
+        fullButton.hidden=!result.quick;
+        viewer.querySelector('[role=status]').textContent+=(group?' · ':'')+(result.partial?'Упрощённое превью':'Нажми для увеличения');
+      } catch(error) {
+        if(!viewer.open) return;
+        canvas.innerHTML=`<div>${err(error.message)}<button type="button" class="button secondary">Повторить</button></div>`;
+        canvas.querySelector('button').onclick=()=>draw(true);
+      } finally {
+        prev.disabled=index===0;
+        next.disabled=index===options.length-1;
+        choose.disabled=false;
+      }
+    }
+    prev.onclick=()=>{index--;draw();};
+    next.onclick=()=>{index++;draw();};
+    choose.onclick=()=>{
+      const radio=options[index].closest('.frame-option').querySelector('input');
+      radio.checked=true;
+      submit.disabled=false;
+      viewer.close();
+      radio.focus();
+      radio.scrollIntoView({block:'nearest'});
+    };
+    viewer.showModal();
+    draw();
+  });
 }
 
 async function pickFrame(row) {
-  showDialog('Выбери фрейм','<p class="field-hint" role="status">Загружаем список из Holst…</p>');
-  const status = dialog.querySelector('[role=status]');
+  showDialog('Выбери фрейм','<p class="field-hint" role="status">Загружаем уроки из Holst…</p>');
+  const status=dialog.querySelector('[role=status]');
   try {
-    const {frames} = await post('/personal-holst/frames',{id:row.id});
+    const {frames,refresh}=await lessonPost('frames',{id:row.id,history:true,cached:true});
     if (!dialog.open || !status.isConnected) return;
-    if (!frames.length) { status.textContent = 'На доске нет фреймов.'; return; }
-    const connected = new Set(state.holst.boards.filter(b => b.board === row.board).map(b => b.frame_id));
-    const names = new Map();
-    for (const f of frames) names.set(f.title,(names.get(f.title) || 0)+1);
-    showDialog('Выбери фрейм',`<form class="form-stack" data-form="holst-attach">
-      <input type="hidden" name="url" value="https://app.holst.so/board/${row.board}">
-      <input type="search" aria-label="Поиск фрейма" placeholder="Название или номер урока">
+
+    showDialog('Выбери фрейм',`<form class="form-stack" data-form="analyze" data-id="${row.id}">
+      <div class="frame-search"><input type="search" aria-label="Поиск фрейма" placeholder="Номер или название урока">
+        <button type="button" class="icon-button" aria-label="Обновить список" data-refresh>${svg('flip',19)}</button></div>
+      <small class="field-hint" role="status" hidden></small>
       <div class="frame-list"></div>
       <label class="checkbox"><input type="checkbox" name="nearby" checked>Стикеры над и под фреймом</label>
-      <small class="field-hint">Включим свободные стикеры в пределах ширины фрейма на расстоянии до одной высоты стикера. Импорт запускается отдельно.</small>
-      <div class="form-error"></div><button class="button primary" disabled>Добавить фрейм</button>
+      <small class="field-hint">DeepSeek предложит слова. Ты решишь, какие добавить.</small>
+      <div class="form-error"></div><button class="button primary" disabled>Найти слова</button>
     </form>`);
-    const list = dialog.querySelector('.frame-list');
-    const search = dialog.querySelector('input[type=search]');
-    const submit = dialog.querySelector('.primary');
-    const filter = () => {
-      const term = search.value.trim().toLowerCase();
-      submit.disabled = true;
-      list.innerHTML = frames.filter(f => (f.title+' '+f.id).toLowerCase().includes(term)).map(f =>
-        `<label><input type="radio" name="frame" value="${f.id}" ${connected.has(f.id) ? 'disabled' : ''}>
-          <span>${escape(f.title)}${names.get(f.title)>1 ? ' · '+f.id.slice(0,8) : ''}${connected.has(f.id) ? ' · подключён' : ''}</span></label>`
-      ).join('') || '<small>Фрейм не найден</small>';
-      list.scrollTop = 0;
+    const list=dialog.querySelector('.frame-list');
+    const search=dialog.querySelector('input[type=search]');
+    const submit=dialog.querySelector('.primary');
+    const canonical=title=>title.trim().replace(/^frame\s*(?=\d)/i,'Фрейм ').toLowerCase();
+    const groups=new Map();
+    function regroup(items) {
+      groups.clear();
+      for(const f of items) {
+        const key=canonical(f.title);
+        if(!groups.has(key)) groups.set(key,[]);
+        groups.get(key).push(f);
+      }
+    }
+    regroup(frames);
+    frameViewer(row,list,submit);
+    function option(f,title,checked) {
+      return `<div class="frame-option"><label><input type="radio" name="frame" value="${f.id}" ${checked?'checked':''}>
+        <span>${escape(title)}<small>${f.added?'✓ Добавлено '+wordCount(f.added):''}${f.draft?' Подборка готова':''}</small></span></label>
+        <button type="button" data-snapshot="${f.id}" data-title="${escape(f.title)}" aria-label="Превью, ${escape(title)}">${svg('photo',16)}Превью</button></div>`;
+    }
+    function filterFrames() {
+      const term=canonical(search.value);
+      const matches=[...groups].filter(([key])=>/^\d+$/.test(term) ? key.match(/\d+/g)?.includes(term) : key.includes(term));
+      const single=matches.length===1 && matches[0][1].length===1;
+      list.innerHTML=matches.map(([,group])=>{
+        if(group.length===1) return option(group[0],group[0].title,single);
+        const title=group[0].title.replace(/^frame\s*(?=\d)/i,'Фрейм ');
+        const spread=k=>Math.max(...group.map(f=>f[k]))-Math.min(...group.map(f=>f[k]));
+        const axis=spread('y')>spread('x')?'y':'x';
+        const direction=spread(axis)>0 ? (axis==='x'?'слева направо':'сверху вниз') : '';
+        const sorted=[...group].sort((a,b)=>a[axis]-b[axis] || a.id.localeCompare(b.id));
+        return `<details class="frame-group" ${matches.length===1?'open':''}>
+          <summary>${escape(title)} · ${wordCountFrames(group.length)}</summary>
+          ${direction?`<p class="field-hint">Варианты расположены ${direction}</p>`:''}
+          ${sorted.map((f,i)=>option(f,'Вариант '+(i+1),false)).join('')}
+        </details>`;
+      }).join('') || (groups.size?'<p class="field-hint">Фрейм не найден</p>':'<p class="field-hint">На доске пока нет фреймов.</p>');
+      submit.disabled=!single;
+      list.scrollTop=0;
+    }
+    function wordCountFrames(n) { return n+' '+plural(n,['вариант','варианта','вариантов']); }
+    list.addEventListener('toggle',event=>{
+      const selected=event.target.querySelector('input:checked');
+      if(!event.target.open && selected) { selected.checked=false; submit.disabled=true; }
+    },true);
+    const reload=dialog.querySelector('[data-refresh]');
+    const hint=dialog.querySelector('[role=status]');
+    function refreshList() {
+      if (frameRefresh) return;
+      reload.disabled=true;
+      hint.hidden=false;
+      hint.textContent='Обновляем список из Holst…';
+      frameRefresh=lessonPost('frames',{id:row.id,history:true}).then(({frames:next})=>{
+        if (!dialog.open || !list.isConnected) return;
+        hint.hidden=true;
+        if (document.querySelector('.frame-viewer[open]')) return;
+        const selected=list.querySelector('input:checked')?.value;
+        const expanded=new Set([...list.querySelectorAll('details[open]')].map(d=>d.querySelector('input').value));
+        const scroll=list.scrollTop;
+        regroup(next);
+        filterFrames();
+        for(const details of list.querySelectorAll('details')) {
+          if (expanded.has(details.querySelector('input').value)) details.open=true;
+        }
+        if (selected) {
+          const input=list.querySelector(`input[value="${selected}"]`);
+          if (input) {
+            const parent=input.closest('details');
+            if(parent) parent.open=true;
+            input.checked=true;
+            submit.disabled=false;
+          } else {
+            const checked=list.querySelector('input:checked');
+            if(checked) checked.checked=false;
+            submit.disabled=true;
+            hint.hidden=false;
+            hint.textContent='Выбранный фрейм удалён. Выбери другой.';
+          }
+        }
+        list.scrollTop=scroll;
+      }).catch(()=>{hint.textContent='Не удалось обновить список. Показываем сохранённые фреймы.';})
+        .finally(()=>{reload.disabled=false;frameRefresh=null;});
+    }
+    reload.onclick=refreshList;
+    if (refresh) refreshList();
+    search.oninput=filterFrames;
+    list.onchange=()=>{submit.disabled=false;};
+    filterFrames();
+  } catch(e) {status.textContent=e.message;}
+}
+
+async function previewLesson(id,skip=false) {
+  showDialog('Слова из Holst','<p role="status">Открываем подборку…</p>');
+  const status=dialog.querySelector('[role=status]');
+  try {
+    const {title,cards}=await lessonPost('preview',{id});
+    if(!status.isConnected||!dialog.open) return;
+    const remaining=state.holst.drafts.length;
+    showDialog(escape(title),`<form class="form-stack lesson" data-form="save-lesson" data-id="${id}">
+      ${remaining>1?`<small class="field-hint">Подборок на проверку · ${remaining}</small>`:''}
+      <div class="lesson-selection">
+        <p class="field-hint" role="status"></p>
+        ${cards.length?'<button type="button" data-toggle-all></button>':''}
+      </div>
+      ${cards.length?'<p class="field-hint">Сними галочки со слов, которые уже знаешь.</p>':''}
+      ${cards.some(c=>c.manual)?'<p class="field-hint">Не все стикеры удалось перевести. Проверь текст и впиши перевод, чтобы добавить слово.</p>':''}
+      <div class="frame-list">${cards.map(c=>c.manual?`<div class="manual-sticker" data-manual="${c.index}">
+        <label><input type="checkbox" name="selected" value="${c.index}" disabled><span>Проверь стикер<small>${escape(c.term)}</small></span></label>
+        <input type="text" aria-label="Слово со стикера" data-term value="${escape(c.term)}" lang="en" maxlength="100" autocapitalize="off">
+        <input type="text" aria-label="Перевод со стикера" data-translation placeholder="Перевод на русский" maxlength="200">
+      </div>`:`<label>
+        <input type="checkbox" name="selected" value="${c.index}" ${c.checked?'checked':''}>
+        <span>${escape(c.term)}<small>${escape(c.translation)}</small></span></label>`).join('')}
+      </div>
+      <div class="form-error"></div><button class="button primary">Добавить</button>
+      <button type="button" class="button secondary" data-action="holst-skip" data-value="${id}">Пропустить</button>
+    </form>`);
+    const form=dialog.querySelector('form');
+    const button=form.querySelector('.primary');
+    const toggle=form.querySelector('[data-toggle-all]');
+    const boxes=[...form.querySelectorAll('input[name=selected]')];
+    const update=()=>{
+      const n=boxes.filter(box=>box.checked).length;
+      const available=boxes.filter(box=>!box.disabled).length;
+      if(toggle) {
+        toggle.hidden=!available;
+        toggle.textContent=n===available?'Снять все галочки':'Выбрать все';
+      }
+      form.querySelector('[role=status]').textContent=cards.length ? 'Найдено '+cards.length+' · выбрано '+n : 'Все слова уже в словаре.';
+      button.textContent='Добавить '+wordCount(n);
+      button.disabled=!n;
     };
-    search.oninput = filter;
-    search.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
-    list.onchange = () => { submit.disabled = false; };
-    filter();
-  } catch (error) { status.textContent = error.message; }
+    toggle?.addEventListener('click',()=>{
+      const select=boxes.some(box=>!box.disabled && !box.checked);
+      for(const box of boxes) box.checked=select && !box.disabled;
+      update();
+    });
+    form.oninput=event=>{
+      const row=event.target.closest('[data-manual]');
+      if(!row || event.target.type!=='text') return;
+      const box=row.querySelector('[name=selected]');
+      box.checked=Boolean(row.querySelector('[data-term]').value.trim() && row.querySelector('[data-translation]').value.trim());
+      box.disabled=!box.checked;
+      update();
+    };
+    form.onchange=update;
+    update();
+    if(skip) form.querySelector('[data-action=holst-skip]').click();
+  } catch(e) { status.textContent=e.message; }
+}
+
+async function followAnalysis(id) {
+  showDialog('Ищем слова',`<p role="status" class="field-hint">Читаем фрейм…</p>
+    <p class="field-hint">Можно закрыть Luma. Подборка сохранится в профиле.</p>
+    <button class="button secondary" data-action="holst-cancel-analysis" data-value="${id}">Остановить</button>`);
+  const status=dialog.querySelector('[role=status]');
+  while(dialog.open && status.isConnected) {
+    await new Promise(resolve=>setTimeout(resolve,status.dataset.polled?1500:450));
+    status.dataset.polled='1';
+    if(!dialog.open || !status.isConnected) return;
+    try {
+      const job=await lessonPost('analysis-status',{id});
+      if(!dialog.open || !status.isConnected) return;
+      if(job.running) {status.textContent=job.total?'Обработано '+job.processed+' из '+job.total:'Читаем фрейм…';continue;}
+      await load();
+      if(!dialog.open || !status.isConnected) return;
+      if(job.draft) return previewLesson(job.draft);
+      status.textContent=job.error||job.warning||'Новых слов для добавления нет.';
+      dialog.querySelector('[data-action=holst-cancel-analysis]')?.remove();
+      return;
+    } catch(e) {status.textContent=e.message;return;}
+  }
+}
+
+const boardTitle=b=>b.board_name || 'Доска Holst · '+b.board.slice(0,8);
+let loadingNames=false;
+async function loadBoardNames() {
+  const boards=state.holst?.boards;
+  if (loadingNames || !state.holst?.connected || !boards.some(b=>b.name_retry_at<=Date.now())) return;
+  loadingNames=true;
+  try {
+    const {names}=await lessonPost('names',{});
+    for (const info of names) {
+      const current=state.holst?.boards.find(b=>b.id===info.id);
+      if (!current) continue;
+      Object.assign(current,info);
+      const label=app.querySelector(`[data-board-title="${info.id}"]`);
+      if (label) label.textContent=boardTitle(current);
+    }
+  } catch { /* Keep the board link usable while Holst is unavailable. */ }
+  finally {loadingNames=false;}
 }
 
 function holstPanel(h) {
@@ -480,29 +799,29 @@ function holstPanel(h) {
     <p class="field-hint">Укажи почту своего аккаунта Holst. После подтверждения кода сможешь добавить доску по ссылке.</p>
     ${form('start','Почта Holst','name="email" type="email" autocomplete="email" autocapitalize="none" maxlength="254" placeholder="Электронная почта"','Получить код')}
     <small class="privacy">Вход через неофициальный holst-cli. Luma сохранит сессию ${state.local ? 'на этом компьютере' : 'на сервере'}. Код не сохраняется.</small>`;
-  const attach = `<p class="field-hint">Открой доску в Holst, нажми «Поделиться» и скопируй ссылку.</p>
-    <form data-form="holst-attach" class="form-stack">
-      <label>Ссылка на доску<input name="url" type="url" placeholder="https://app.holst.so/share/b/…" maxlength="4096" required></label>
-      <label>Фрейм · необязательно<input name="frame" type="text" placeholder="Название, ссылка или ID" maxlength="4096" aria-describedby="frame-help"></label>
-      <small class="field-hint" id="frame-help">Для отдельного урока укажи фрейм. Оставь поле пустым, чтобы подключить всю доску.</small>
-      <div class="form-error"></div><button class="button primary">Добавить доску</button>
-    </form>`;
-  return `${h.boards.length ? '' : holstSteps(h) + attach}
-    ${!h.enabled ? `<p class="sync-hint">Доску можно подключить. Для распознавания нужен ключ DeepSeek.</p>` : ''}
-    ${h.boards.length ? '<p class="field-hint">Можно один раз импортировать всю доску, а дальше добавлять уроки через «Выбрать фрейм». Каждый импорт запускается вручную.</p>' : ''}
-    ${h.boards.map(b => `<article class="board-row">
-      <strong>${b.frame_id ? escape(b.frame_title) : 'Вся доска'}</strong>
-      <a href="https://app.holst.so/board/${b.board}${b.frame_id ? '?objectId=' + b.frame_id : ''}" target="_blank" rel="noopener noreferrer">${b.board}</a>
-      <small role="status">${holstStatus(b)}</small>
-      ${b.remaining ? `<small>Материалы до подключения · осталось проверить до ${formatCount(b.remaining)}</small>` : ''}
-      ${b.frame_id ? `<label class="checkbox nearby"><input type="checkbox" data-nearby="${b.id}" ${b.nearby ? 'checked' : ''} ${b.running ? 'disabled' : ''}>Стикеры над и под фреймом</label>` : ''}
-      <div class="actions">
-      ${b.running && !b.cancelling ? action('stop','Остановить',b.id) : ''}
-      ${h.enabled && !b.running && !b.frame_id ? action('all','Импортировать всё',b.id,true) : ''}
-      ${!b.running ? action('pick','Выбрать фрейм',b.id) : ''}
-      ${h.enabled && !b.running ? action('sync', b.frame_id ? 'Импортировать фрейм' : 'Только изменения', b.id,b.frame_id) : ''}
-      ${!b.running ? action('remove','Отключить',b.id) : ''}</div></article>`).join('')}
-    ${h.boards.length ? `<details class="more-boards"><summary>Добавить ещё одну доску</summary>${attach}</details>` : ''}
+  const attach = `<form data-form="holst-connect" class="form-stack">
+    <label>Ссылка на доску<input name="url" type="url" placeholder="https://app.holst.so/share/b/…" maxlength="4096" required></label>
+    <label class="checkbox"><input name="watch" type="checkbox" checked>Проверять новые уроки и изменения</label>
+    <small class="field-hint">Каждые 30 минут. Только новые и изменённые материалы во фреймах отправляются в DeepSeek. Распознавание платное.</small>
+    <div class="form-error"></div><button class="button primary">Подключить доску</button>
+  </form>`;
+  const boards=h.boards.filter((b,i)=>h.boards.findIndex(x=>x.board===b.board)===i);
+  return `${boards.length?'':holstSteps(h)+attach}
+    ${!h.enabled?'<p class="sync-hint">Для распознавания нужен ключ DeepSeek.</p>':''}
+    ${h.lessonJob?.running?action('follow','Ищем слова · '+h.lessonJob.processed,h.lessonJob.id):''}
+    ${(h.drafts||[]).map(d=>`<article class="board-row"><strong>${escape(d.title)}</strong>${action('preview','Посмотреть слова · '+d.count,d.draft,true)}</article>`).join('')}
+    ${boards.map(b=>`<article class="board-row">
+      <strong data-board-title="${b.id}">${escape(boardTitle(b))}</strong>
+      <a class="board-id" href="https://app.holst.so/board/${b.board}" target="_blank" rel="noopener noreferrer" aria-label="Открыть доску ${b.board} в Holst">${b.board} ↗</a>
+      <small>${b.watching?'Автопроверка каждые 30 минут':'Проверка вручную'}${b.watch_error?' · '+escape(b.watch_error):''}</small>
+      ${h.enabled?action('pick','Выбрать фрейм',b.id,true):''}
+      <details class="more-boards"><summary>Настройки доски</summary>
+        <label class="checkbox nearby"><input type="checkbox" data-watch="${b.id}" ${b.watching?'checked':''}>Проверять только изменения</label>
+        <p class="field-hint">Новые фреймы, изменения внутри и стикеры рядом. DeepSeek обрабатывает новые материалы платно. Уведомления включаются в разделе «Новые слова».</p>
+        ${action('disconnect','Отключить доску',b.id)}
+      </details></article>`).join('')}
+    ${h.last?`<div class="board-row"><small>Последний импорт · ${escape(h.last.title)} · ${wordCount(h.last.count)}</small>${action('undo','Отменить последний импорт',h.last.batch)}</div>`:''}
+    ${boards.length?`<details class="more-boards"><summary>Добавить ещё одну доску</summary>${attach}</details>`:''}
     <div class="logout">${action('logout','Выйти из Holst')}</div>`;
 }
 
@@ -643,7 +962,7 @@ app.addEventListener('load', event => {
 const alertTypes=[
   ['streak','Серия','В 20:00, если серия есть, а цель ещё не выполнена'],
   ['review','Повторение','В 12:00, если подошёл срок повторения'],
-  ['words','Новые слова','В 18:00, если в словаре появились карточки'],
+  ['words','Новые слова','Когда готова подборка Holst и в 18:00 после пополнения словаря'],
   ['news','Обновления','Новости Luma от владельца']
 ];
 
@@ -1197,6 +1516,7 @@ function render() {
     <main class="content">${pages[screen]()}</main>
   </div>`;
   updateCodeTimer();
+  if (screen==='profile') loadBoardNames();
 }
 function navigate(name, startingRound = false) {
   if (!pages[name]) return;
@@ -1206,6 +1526,31 @@ function navigate(name, startingRound = false) {
   render();
   window.scrollTo(0, 0);
 }
+// A second modal keeps the underlying preview and its checkbox selection intact.
+function askLuma(title, message, accept, detail='', destructive=true) {
+  const box=document.createElement('dialog');
+  box.setAttribute('aria-labelledby','decision-title');
+  box.setAttribute('aria-describedby','decision-message');
+  box.innerHTML=`<form method="dialog" class="form-stack">
+    <div class="dialog-header"><h2 id="decision-title">${escape(title)}</h2>
+      <button class="icon-button" value="cancel" aria-label="Закрыть">${svg('close')}</button></div>
+    ${detail ? `<strong class="delete-term">${escape(detail)}</strong>` : ''}
+    <p class="field-hint" id="decision-message">${escape(message)}</p>
+    <div class="delete-actions">
+      <button class="button secondary" value="cancel" autofocus>Отмена</button>
+      <button class="button ${destructive?'danger':'primary'}" value="accept">${escape(accept)}</button>
+    </div>
+  </form>`;
+  document.body.append(box);
+  return new Promise(resolve=>{
+    box.addEventListener('close',()=>{
+      box.remove();
+      resolve(box.returnValue==='accept');
+    },{once:true});
+    box.showModal();
+  });
+}
+
 function showDialog(title, body) {
   const wasOpen = dialog.open;
   dialog.innerHTML = `<div class="dialog-header"><h2 id="dialog-title">${title}</h2><button type="button" class="icon-button" data-action="close" aria-label="Закрыть">${svg('close')}</button></div>${body}`;
@@ -1365,19 +1710,39 @@ document.addEventListener('click', async event => {
       document.querySelectorAll('[data-action="theme"]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.value === theme)));
       return;
     }
-    if (action === 'holst-all') return importAllDialog(state.holst.boards.find(b => b.id === value));
-    if (action === 'holst-pick') return pickFrame(state.holst.boards.find(b => b.id === value));
+    if (action === 'holst-pick') return pickFrame(state.holst.boards.find(b=>b.id===value));
+    if (action === 'holst-preview') return previewLesson(value);
+    if (action === 'holst-follow') return followAnalysis(value);
     if (action.startsWith('holst-')) {
-      if (action === 'holst-logout' && state.holst.connected && !confirm('Удалить сессию Holst и привязки досок? Слова сохранятся.')) return;
-      if (action === 'holst-remove' && !confirm('Отключить доску? Слова сохранятся.')) return;
-      control.disabled = true;
-      await post('/personal-holst/' + action.slice(6), { id:value });
+      if (action==='holst-logout' && state.holst.connected && !await askLuma(
+        'Выйти из Holst?', 'Доски отключатся, а неподтверждённые подборки удалятся. Карточки и прогресс сохранятся.', 'Выйти')) return;
+      if (action==='holst-disconnect') {
+        const board=state.holst.boards.find(b=>b.id===value);
+        return showDialog('Отключить доску?',`<form class="form-stack" data-form="disconnect-board" data-id="${value}">
+          <div class="delete-term"><strong>${escape(boardTitle(board))}</strong><br><small>${escape(board.board)}</small></div>
+          <p class="field-hint">Luma перестанет проверять доску и удалит её неподтверждённые подборки. Карточки и прогресс останутся в словаре.</p>
+          <div class="form-error"></div>
+          <div class="delete-actions"><button type="button" class="button secondary" data-action="close">Отмена</button>
+          <button class="button danger">Отключить</button></div>
+        </form>`);
+      }
+      if (action==='holst-undo' && !await askLuma(
+        'Отменить импорт?', 'Удалим новые карточки из этой подборки. Слова, которые ты изменил или уже повторял, останутся.',
+        'Удалить', state.holst.last?.title)) return;
+      if (action==='holst-skip' && !await askLuma(
+        'Пропустить подборку?', 'Слова не попадут в словарь. Позже можно снова выбрать этот фрейм.',
+        'Пропустить', state.holst.drafts.find(d=>d.draft===value)?.title, false)) return;
+      control.disabled=true;
+      const result=await lessonPost(action.slice(6),{id:value});
+      if(dialog.open) dialog.close();
       await load();
-      if (action === 'holst-sync') notice('Синхронизация запущена. Приложение можно закрыть.');
+      if(action==='holst-skip' && state.holst.drafts.length) return previewLesson(state.holst.drafts[0].draft);
+      if(action==='holst-undo') notice('Удалено — '+result.removed+' · сохранено — '+result.kept);
       return;
     }
     if (action === 'remove') {
-      if (!confirm('Отключить доску? Слова сохранятся.')) return;
+      if (!await askLuma('Отключить доску?', 'Синхронизация остановится. Карточки и прогресс сохранятся.',
+        'Отключить', state.boards.find(b=>b.id===value)?.board)) return;
       control.disabled = true;
       await post('/boards/remove', { id: value });
       return await load();
@@ -1485,7 +1850,9 @@ document.addEventListener('click', async event => {
     }
   } catch (error) {
     control.disabled = false;
-    notice(error.message);
+    const errorBox=dialog.open && control.closest('form')?.querySelector('.form-error');
+    if (errorBox) errorBox.innerHTML=err(error.message);
+    else notice(error.message);
   }
 });
 
@@ -1496,16 +1863,16 @@ document.addEventListener('input', event => {
   }
 });
 document.addEventListener('change', async ({target}) => {
-  const id = target.dataset.nearby;
+  const id=target.dataset.watch;
   if (!id) return;
-  target.disabled = true;
+  target.disabled=true;
   try {
-    await post('/personal-holst/nearby',{id,enabled:target.checked});
+    await lessonPost('watch',{id,enabled:target.checked});
     await load();
-  } catch (error) {
-    target.checked = !target.checked;
+  } catch(error) {
+    target.checked=!target.checked;
     notice(error.message);
-  } finally { target.disabled = false; }
+  } finally {target.disabled=false;}
 });
 dialog.addEventListener('change', event => {
   if (event.target.id !== 'photo') return;
@@ -1544,6 +1911,10 @@ document.addEventListener('submit', async event => {
       filter = 'all';
       query = '';
     }
+    if (type==='disconnect-board') {
+      await lessonPost('disconnect',{id:form.dataset.id});
+      notice('Доска отключена');
+    }
     if (type === 'delete-card') {
       await api('/cards/' + form.dataset.id, {method:'DELETE'});
       notice('Карточка удалена.');
@@ -1554,13 +1925,36 @@ document.addEventListener('submit', async event => {
       else await post('/cards', fields);
       notice('Слово сохранено.');
     }
-    if (type === 'import-all') {
-      await post('/personal-holst/all', {id:form.dataset.id, confirmed:true});
-      notice('Импорт запущен. Приложение можно закрыть.');
+    if(type==='analyze') {
+      if(frameRefresh) {
+        submit.textContent='Ждём обновления доски…';
+        await frameRefresh;
+        submit.textContent='Найти слова';
+        if(!dialog.open || !form.isConnected || form.querySelector('input:checked[name=frame]')?.value!==fields.frame) return;
+        submit.disabled=true;
+      }
+      const job=await lessonPost('analyze',{id:form.dataset.id,frame:fields.frame,nearby:fields.nearby==='on'});
+      if(dialog.open && form.isConnected) followAnalysis(job.id);
+      await load();
+      return;
+    }
+    if(type==='save-lesson') {
+      const edits={};
+      for(const row of form.querySelectorAll('[data-manual]')){
+        if(!row.querySelector('[name=selected]').checked) continue;
+        const term=row.querySelector('[data-term]'), translation=row.querySelector('[data-translation]');
+        if(!term.value.trim() || !translation.value.trim()){
+          (!term.value.trim()?term:translation).focus();
+          throw new Error('Заполни слово и перевод или сними галочку.');
+        }
+        edits[row.dataset.manual]={term:term.value.trim(),translation:translation.value.trim()};
+      }
+      const result=await lessonPost('save',{id:form.dataset.id,selected:values.getAll('selected').map(Number),edits});
+      notice('Добавлено '+wordCount(result.added));
     }
     if (type.startsWith('holst-')) {
       const original = submit.textContent;
-      submit.textContent = type === 'holst-attach' ? 'Читаем доску…' : 'Подожди…';
+      submit.textContent = type === 'holst-connect' ? 'Читаем доску…' : 'Подожди…';
       try {
         await post('/personal-holst/' + type.slice(6), Object.fromEntries(Object.entries(fields).map(([k,v]) => [k,v.trim()])));
       } catch (error) {
@@ -1575,17 +1969,28 @@ document.addEventListener('submit', async event => {
     }
     if (dialog.open) dialog.close();
     await load();
+    if(type==='save-lesson' && state.holst.drafts.length) return previewLesson(state.holst.drafts[0].draft);
   } catch (error) {
     if (errorBox) errorBox.innerHTML = err(error.message);
     else notice(error.message);
   } finally {
-    submit.disabled = false;
+    submit.disabled = (type==='save-lesson' && !form.querySelector(':checked')) || (type==='analyze' && !form.querySelector('input[name=frame]:checked'));
     if (type === 'holst-start') {
       delete submit.dataset.sending;
       updateCodeTimer();
     }
   }
 });
+
+async function resumeLessons() {
+  if (!state || !canRefresh()) return;
+  const previous=new Set(state.holst?.drafts?.map(d=>d.draft));
+  try {
+    await load({background:true});
+    const next=state.holst?.drafts?.find(d=>!previous.has(d.draft));
+    if(next && canRefresh()) await previewLesson(next.draft);
+  } catch { /* Refresh will retry after connectivity returns. */ }
+}
 
 async function boot() {
   // Deferred Telegram SDK normally runs first. Give the embedded webview a moment if it is still loading.
@@ -1606,18 +2011,24 @@ async function boot() {
     if (listener) { pauseVoice(); render(); }
     window.speechSynthesis?.cancel();
   });
-  telegram?.onEvent('activated', () => pauseEffects(document.hidden));
+  telegram?.onEvent('activated', () => { pauseEffects(document.hidden); resumeLessons(); });
   telegram?.ready();
   telegram?.expand();
   await load();
-  setInterval(refresh, 30_000);
+  const params=new URLSearchParams(location.search);
+  const requested=params.get('lesson');
+  const pending=state.holst?.drafts;
+  const first=pending?.find(d=>d.draft===requested) || pending?.[0];
+  if(first) previewLesson(first.draft,first.draft===requested && params.get('skip')==='1');
+  else if(requested) notice('Подборка уже обработана или недоступна.');
+  setInterval(resumeLessons, 30_000);
   // Poll Luma for progress only. Reading state never starts a Holst sync.
   setInterval(() => {
-    if (screen === 'profile' && state?.holst?.boards.some(b => b.running)) refresh();
+    if (screen === 'profile' && (state?.holst?.lessonJob?.running || state?.holst?.boards.some(b => b.running))) refresh();
   }, 4000);
   document.addEventListener('visibilitychange', () => {
     updateCodeTimer();
-    refresh();
+    resumeLessons();
   });
 }
 boot().catch(error => {
