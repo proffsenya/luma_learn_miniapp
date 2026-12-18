@@ -1,4 +1,4 @@
-import {framePreview} from './frame-preview.mjs';
+import {framePreview,frameLayout,previewAssets} from './frame-preview.mjs';
 import {lessons} from './lessons.mjs';
 import {vault} from './holst-vault.mjs';
 import { spawn, execFile } from 'node:child_process';
@@ -56,14 +56,18 @@ function stickerGap(sticker, frame) {
   return Math.max(0, frame.y - sticker.y - sticker.height, sticker.y - frame.y - frame.height);
 }
 
-export function frameContents(nodes, frameId, nearby = false) {
-  if (nodes.get(frameId)?.kind !== 'frame') throw missingFrame();
+function childIndex(nodes) {
   const children = new Map();
   for (const obj of nodes.values()) {
     if (!obj.parent) continue;
     if (!children.has(obj.parent)) children.set(obj.parent, []);
     children.get(obj.parent).push(obj);
   }
+  return children;
+}
+
+export function frameContents(nodes, frameId, nearby = false, children=childIndex(nodes)) {
+  if (nodes.get(frameId)?.kind !== 'frame') throw missingFrame();
   const queue = [frameId], result = [];
   const visited = new Set(queue);
   for (const parent of queue) {
@@ -107,6 +111,49 @@ export function cliClient(root, binary = 'holst', prefix = [], key, runtime) {
   // The next preview can reuse the CLI board cache. The vault removes the session
   // file immediately after each command, independently of this short-lived cache.
   const snapshots=new Map();
+  // Keep only drawable parts, never the CLI session or full board. Replace atomically.
+  const indexes=new Map();
+  const scope=(user,board)=>hash(user)+':'+board;
+  function cachePreviews(user,board,nodes) {
+    const children=childIndex(nodes), layouts=new Map();
+    const id=scope(user,board);
+    indexes.delete(id);
+    try { sessions.clearIndex(hash(user)); } catch {}
+    let bytes=0;
+    for(const frame of nodes.values()) {
+      if(frame.kind!=='frame') continue;
+      const layout=frameLayout(frame,frameContents(nodes,frame.id,false,children));
+      if(!layout) continue;
+      const json=JSON.stringify(layout);
+      bytes+=Buffer.byteLength(json);
+      if(bytes>4*1024*1024) return;
+      layouts.set(frame.id,json);
+    }
+    const until=Date.now()+86400000;
+    remember(id,{layouts,until});
+    try {
+      const bytes=Buffer.from(JSON.stringify({until,layouts:[...layouts]}));
+      if(bytes.length<6*1024*1024) sessions.saveIndex(hash(user),board,bytes);
+    } catch { /* The in-memory copy remains usable on read-only storage. */ }
+  }
+  function remember(id,entry) {
+    if(indexes.size>=8) indexes.delete(indexes.keys().next().value);
+    indexes.set(id,entry);
+    return entry;
+  }
+  function index(user,board) {
+    const id=scope(user,board);
+    const entry=indexes.get(id);
+    if(entry?.until>Date.now()) return entry;
+    indexes.delete(id);
+    try {
+      const bytes=sessions.readIndex(hash(user),board);
+      if(!bytes) return;
+      const {layouts,until}=JSON.parse(bytes);
+      if(until>Date.now()) return remember(id,{layouts:new Map(layouts),until});
+      sessions.clearIndex(hash(user));
+    } catch { /* Missing, different board or unreadable cache. */ }
+  }
   function dropSnapshot(user) {
     clearTimeout(snapshots.get(user)?.timer);
     snapshots.delete(user);
@@ -129,6 +176,13 @@ export function cliClient(root, binary = 'holst', prefix = [], key, runtime) {
   }
   return {
     connected,
+    cachePreviews,
+    hasPreviews:(user,board)=>Boolean(index(user,board)),
+    cachedPreview:(user,board,frame)=>index(user,board)?.layouts.get(frame),
+    forgetPreviews(user,board) {
+      indexes.delete(scope(user,board));
+      sessions.clearIndex(hash(user));
+    },
     waiting: user => pending.has(user),
     retryAfterMs,
     close() { for (const user of pending.keys()) cancel(user); for(const user of snapshots.keys()) dropSnapshot(user); },
@@ -168,6 +222,8 @@ export function cliClient(root, binary = 'holst', prefix = [], key, runtime) {
           let ok = false;
           try {
             if (current && p.sent && code === 0 && existsSync(resolve(dir, 'session'))) {
+              sessions.clearIndex(hash(user));
+              for(const id of indexes.keys()) if(id.startsWith(hash(user)+':')) indexes.delete(id);
               sessions.saveLogin(hash(user),dir);
               ok = true;
             }
@@ -192,6 +248,7 @@ export function cliClient(root, binary = 'holst', prefix = [], key, runtime) {
       if (!await p.done) throw new ApiError(400, 'Вход не удался. Проверь код или запроси новый.');
     },
     async logout(user) {
+      for(const id of indexes.keys()) if(id.startsWith(hash(user)+':')) indexes.delete(id);
       cancel(user);
       dropSnapshot(user);
       if (connected(user)) await command(user, ['auth','logout']).catch(() => {});
@@ -270,6 +327,16 @@ export function cliClient(root, binary = 'holst', prefix = [], key, runtime) {
           offset = page.next;
         }
         readAt=cached?saved.readAt:Date.now();
+        if (framesOnly && keepSnapshot) {
+          // Reuse the local CLI database from --refresh, without a second Holst request.
+          try {
+            const data=await command(user,['object','ls',board,'--offline','--limit','0',
+              '--text-format','plain','-o','json'],16*1024*1024);
+            const page=JSON.parse(data);
+            if(page.board===board && page.next==null)
+              cachePreviews(user,board,new Map(page.objects.map(o=>[o.id,o])));
+          } catch { indexes.delete(scope(user,board)); } // Optional acceleration.
+        }
         if (frameId) yield frameContents(nodes,frameId,nearby);
         complete=true;
       } finally {
@@ -346,6 +413,14 @@ export function cliService(client, store, importSource, canImport, extract) {
   const lesson=extract && lessons(store,client,extract);
   const jobs=new Map();
   const lookingUp=new Set();
+  const loadAsset=previewAssets();
+  async function authorizedBoard(user,body) {
+    const row=(await db.list(user)).find(b=>b.id===body.id);
+    const pick=picks.get(user);
+    if (!row || !client.connected(user) || pick?.board!==row.board || pick.expires<=Date.now() ||
+        !pick.frames.some(f=>f.id===body.frame)) throw new ApiError(403,'Открой список фреймов заново.');
+    return row.board;
+  }
   let polling=false;
   async function tick() {
     if (!lesson || stopped || polling || active.size>=4) return;
@@ -427,6 +502,18 @@ export function cliService(client, store, importSource, canImport, extract) {
         boards: (await db.list(user)).map(row => ({ ...row, running: active.get(user) === row.id, ...progress.get(row.id) })) };
     },
     async post(user, action, body) {
+      if (action==='preview-layout' || action==='preview-image') {
+        const board=await authorizedBoard(user,body);
+        const json=client.cachedPreview?.(user,board,body.frame);
+        if(!json) return {miss:true};
+        const {addresses,...layout}=JSON.parse(json);
+        const version=hash(json);
+        if(action==='preview-layout') return {layout,version,count:addresses.length};
+        const i=body.index;
+        if(body.version!==version || !Number.isInteger(i) || i<0 || i>=addresses.length)
+          return {miss:true};
+        return {image:await loadAsset(body.id,addresses[i])};
+      }
       if (action==='names' && client.boardNames && client.connected(user)) {
         if (lookingUp.has(user) || lookingUp.size>=4) throw busy();
         lookingUp.add(user);
@@ -498,6 +585,7 @@ export function cliService(client, store, importSource, canImport, extract) {
             if (!row) throw missingFrame();
             if (action==='disconnect') {
               client.dropSnapshot?.(user);
+              client.forgetPreviews?.(user,row.board);
               await lesson.forget(user,row.board);
               picks.delete(user);
               jobs.delete(user);
@@ -528,15 +616,12 @@ export function cliService(client, store, importSource, canImport, extract) {
           if (typeof body.enabled !== 'boolean' || typeof body.id !== 'string' ||
               !await db.setNearby(user,body.id,body.enabled)) throw missingFrame();
         } else if (action==='snapshot') {
-          const pick=picks.get(user);
-          const row=(await db.list(user)).find(b=>b.id===body.id);
-          if (!row || !client.connected(user) || pick?.board!==row.board || pick.expires<=Date.now() ||
-              !pick.frames.some(f=>f.id===body.frame)) throw new ApiError(403,'Открой список фреймов заново.');
+          const board=await authorizedBoard(user,body);
           if (body.quick===true && client.quickPreview) {
-            const layout=await client.quickPreview(user,row.board,body.frame).catch(()=>null);
+            const layout=await client.quickPreview(user,board,body.frame).catch(()=>null);
             if(layout) return {layout};
           }
-          return {image:await client.snapshot(user,row.board,body.frame)};
+          return {image:await client.snapshot(user,board,body.frame)};
         } else if (action === 'frames') {
           const row = (await db.list(user)).find(x => x.id === body.id);
           if (!row || !client.connected(user)) throw new ApiError(403,'Проверь подключение доски.');
@@ -549,7 +634,7 @@ export function cliService(client, store, importSource, canImport, extract) {
           if (lesson && body.history) {
             const stats=await lesson.history(user,row.board);
             const legacy=await db.list(user);
-            return {refresh:Boolean(saved && Date.now()-saved.updated>60000),frames:frames.map(f=>{
+            return {refresh:Boolean(saved && (Date.now()-saved.updated>60000 || client.hasPreviews?.(user,row.board)===false)),frames:frames.map(f=>{
               const info=stats.find(x=>x.frame===f.id);
               const old=legacy.find(x=>x.board===row.board && x.frame_id===f.id);
               return {...f,added:(info?.added||0)+(old?.added||0),draft:info?.draft};

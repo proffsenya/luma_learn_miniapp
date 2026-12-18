@@ -35,12 +35,15 @@ export function vault(root,key,runtime){
     cipher.setAuthTag(bytes.subarray(13,29));
     return Buffer.concat([cipher.update(bytes.subarray(29)),cipher.final()]);
   }
-  function save(id,plain){
+  function encrypt(id,plain){
     const nonce=randomBytes(12);
     const cipher=createCipheriv('aes-256-gcm',key,nonce);
     cipher.setAAD(Buffer.from('luma/holst/1/'+id));
     const body=Buffer.concat([cipher.update(plain),cipher.final()]);
-    const bytes=Buffer.concat([Buffer.from([1]),nonce,cipher.getAuthTag(),body]);
+    return Buffer.concat([Buffer.from([1]),nonce,cipher.getAuthTag(),body]);
+  }
+  function save(id,plain){
+    const bytes=encrypt(id,plain);
     mkdirSync(resolve(root,id),{mode:0o700,recursive:true});
     const tmp=file(id)+'.'+randomUUID();
     try {
@@ -76,6 +79,21 @@ export function vault(root,key,runtime){
   }
   return {
     work,has,
+    // At most one private layout index per account. A corrupt or stale cache is a miss.
+    saveIndex(id,board,plain){
+      const path=join(root,id,'preview.enc');
+      const tmp=path+'.'+randomUUID();
+      try {
+        writeFileSync(tmp,encrypt(id+'/preview/'+board,plain),{mode:0o600,flag:'wx'});
+        renameSync(tmp,path);
+      } finally { rmSync(tmp,{force:true}); }
+    },
+    readIndex(id,board){
+      const path=join(root,id,'preview.enc');
+      if(!existsSync(path) || statSync(path).size>6*1024*1024) return;
+      return decrypt(id+'/preview/'+board,readFileSync(path));
+    },
+    clearIndex(id){rmSync(join(root,id,'preview.enc'),{force:true});},
     saveLogin(id,dir){save(id,readFileSync(join(dir,'session')));},
     async run(id,command,{readOnly=false}={}){
       // A metadata query must not overwrite the session or the current frame's offline cache.

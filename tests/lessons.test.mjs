@@ -192,3 +192,63 @@ test('Стикер с пустым старым кешем проверяетс�
   assert.equal((await store.cardsFor(user)).length,0);
   assert.equal((await service.decide(user,{id,selected:[0],edits:{0:{term:'unusual',translation:'необычный'}}})).added,1);
 });
+
+test('Превью доступно при обновлении, ссылки скрыты и разделены по пользователям',async t=>{
+  const store=await openStore(await isolated());
+  const board=randomUUID(),frame=randomUUID(),user='11';
+  const address='https://storage-edge.app.holst.so/private';
+  let block=false;
+  const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  const client={connected:()=>true,close(){},cachedPreview:()=>JSON.stringify({
+    width:200,height:200,parts:[],addresses:[address]}),
+    async *pages(){
+      if(block){ started.resolve(); await finish.promise; }
+      yield [{kind:'frame',id:frame,text:'342'}];
+    }};
+  const cli=cliService(client,store,null,()=>true,async()=>[]);
+  t.after(async()=>{finish.resolve();cli.close();await store.close();});
+  await store.user(user,'A');
+  await store.user('22','B');
+  await cli.post(user,'connect',{url:'https://app.holst.so/board/'+board});
+  const [{id}]=await store.cli.list(user);
+  await cli.post(user,'frames',{id,cached:true});
+  block=true;
+  const refresh=cli.post(user,'frames',{id});
+  await started.promise;
+  const preview=await cli.post(user,'preview-layout',{id,frame});
+  assert.equal(preview.count,1);
+  assert.ok(!JSON.stringify(preview).includes(address));
+  const body={id,frame,version:preview.version,index:0};
+  await assert.rejects(cli.post('22','preview-image',body),{status:403});
+  assert.deepEqual(await cli.post(user,'preview-image',{...body,index:-1}),{miss:true});
+  assert.deepEqual(await cli.post(user,'preview-image',{...body,version:'old'}),{miss:true});
+  finish.resolve();
+  await refresh;
+});
+
+test('Зашифрованное превью переживает перезапуск, отключение очищает его',async t=>{
+  const {mkdtemp,readFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {createHash,randomBytes}=await import('node:crypto');
+  const {cliClient}=await import('../server/holst-cli.mjs');
+  const root=await mkdtemp(join(tmpdir(),'luma-preview-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const key=randomBytes(32),user='11',board=randomUUID(),frame=randomUUID();
+  const dir=join(root,createHash('sha256').update(user).digest('hex'));
+  const {mkdir}=await import('node:fs/promises');
+  await mkdir(dir);
+  const open=()=>cliClient(root,'holst',[],key);
+  const first=open();
+  first.cachePreviews(user,board,new Map([[frame,{kind:'frame',id:frame,x:0,y:0,width:500,height:300}],
+    ['note',{kind:'sticker',id:'note',parent:frame,x:20,y:30,width:90,height:90,text:'private phrase'}]]));
+  first.close();
+  assert.ok(!(await readFile(join(dir,'preview.enc'))).includes('private phrase'));
+  const second=open();
+  assert.equal(second.cachedPreview(user,randomUUID(),frame),undefined);
+  assert.equal(second.cachedPreview('22',board,frame),undefined);
+  assert.equal(JSON.parse(second.cachedPreview(user,board,frame)).parts[0].text,'private phrase');
+  second.forgetPreviews(user,board);
+  assert.equal(second.cachedPreview(user,board,frame),undefined);
+  second.close();
+});

@@ -23,7 +23,34 @@ async function asset(address,signal) {
   return imageUrl('data:image/'+type+';base64,'+bytes.toString('base64'));
 }
 
-export async function framePreview(frame,objects) {
+// Shared requests only within the same private board. Bound both downloads and cache.
+export function previewAssets() {
+  const cache=new Map(), running=new Map();
+  let bytes=0;
+  return async (scope,url)=>{
+    const key=JSON.stringify([scope,url]);
+    const hit=cache.get(key);
+    if(hit && hit.until>Date.now()) return hit.image;
+    if(running.has(key)) return running.get(key);
+    if(running.size>=16) return null;
+    const task=asset(url,AbortSignal.timeout(6000)).catch(()=>null);
+    running.set(key,task);
+    const image=await task;
+    running.delete(key);
+    if(image) {
+      bytes+=image.length-(hit?.image.length||0)*(cache.has(key)?1:0);
+      cache.set(key,{image,until:Date.now()+600000});
+      while(bytes>16*1024*1024 || cache.size>256) {
+        const first=cache.keys().next().value;
+        bytes-=cache.get(first).image.length;
+        cache.delete(first);
+      }
+    }
+    return image;
+  };
+}
+
+export function frameLayout(frame,objects) {
   if(!(frame?.width>0 && frame.height>0)) return null;
   const urls=new Map();
   const parts=[];
@@ -52,6 +79,14 @@ export async function framePreview(frame,objects) {
     parts.push(part);
   }
   if(!parts.length || parts.length>400 || urls.size>12) return null;
+  return {width:frame.width,height:frame.height,parts,partial,addresses:[...urls.keys()]};
+}
+
+export async function framePreview(frame,objects) {
+  const layout=frameLayout(frame,objects);
+  if(!layout) return null;
+  const {parts,partial,addresses}=layout;
+  const urls=new Map(addresses.map((url,i)=>[url,i]));
   const signal=AbortSignal.timeout(4500);
   const images=[];
   let bytes=0;

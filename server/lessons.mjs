@@ -146,6 +146,7 @@ export function lessons(store,client,extract) {
         if (job.cancelled()) return;
       }
     }
+    client.cachePreviews?.(student,board,nodes);
     const next={};
     for (const f of nodes.values()) {
       if (f.kind!=='frame'||!/^[a-f0-9-]{36}$/i.test(f.id)) continue;
