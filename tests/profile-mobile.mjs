@@ -153,3 +153,55 @@ test('Мобильная аналитика меняет период, пока�
   assert.ok(await p.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.deepEqual(writes,[]);
 });
+
+test('В полночь серия остывает, после цели меняет цвет, после пропуска гаснет',async t=>{
+  const app=await createApp({local:true});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(()=>app.close());
+  const browser=await chromium.launch({channel:'chrome'});
+  t.after(()=>browser.close());
+  const p=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:320,height:680},timezoneId:'Asia/Tokyo'});
+  p.setDefaultTimeout(5000);
+  const url='http://127.0.0.1:'+app.address().port;
+  await p.route('https://telegram.org/**',r=>r.abort());
+  await p.request.post(url+'/api/cards',{data:{term:'snow',translation:'снег'}});
+  let current=6,todayDone=true;
+  await p.route('**/api/state',async route=>{
+    const response=await route.fetch();
+    const json=await response.json();
+    Object.assign(json.streak,{current,best:Math.max(6,current),todayDone});
+    await route.fulfill({response,json});
+  });
+  await p.clock.install({time:new Date('2026-06-01T14:59:40Z')});
+  await p.clock.pauseAt(new Date('2026-06-01T14:59:50Z'));
+  await p.goto(url);
+  await p.waitForSelector('[data-fire=red]');
+  todayDone=false;
+  await p.clock.fastForward(11000);
+  await p.waitForSelector('[data-fire=cold] .streak-link .ice-crystal');
+  assert.match(await p.innerText('.streak-link'),/6 дней/);
+  assert.match(await p.innerText('.streak-details'),/до полуночи/);
+  await p.locator('.daily img').evaluate(img=>img.decode());
+  assert.equal(await p.locator('.daily img').getAttribute('src'),'/pip-cold.webp');
+  await p.clock.resume();
+  await p.route('**/api/match',async route=>{
+    const response=await route.fetch();
+    const json=await response.json();
+    current=7;todayDone=true;
+    Object.assign(json.streak,{current,best:current,todayDone});
+    await route.fulfill({response,json});
+  });
+  await p.tap('.tile[data-value=term]');
+  await p.tap('.tile[data-value=translation]');
+  await p.waitForSelector('[data-fire=rose] .won-round');
+  assert.equal(await p.locator('.ice-crystal').count(),0);
+  assert.equal(await p.locator('.daily img').getAttribute('src'),'/pip.webp');
+  for(const [days,color] of [[14,'violet'],[30,'gold'],[100,'mint'],[0,'lost']]){
+    current=days;todayDone=days>0;
+    await p.reload();
+    await p.waitForSelector('[data-fire='+color+']');
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
+  assert.match(await p.innerText('.streak-details'),/Серия прервалась/);
+});

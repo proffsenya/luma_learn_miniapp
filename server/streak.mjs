@@ -17,17 +17,16 @@ export function studyDay(zone, now = new Date()) {
   return format('UTC');
 }
 
-export function streakSummary(studiedDays, today, frozenDays = []) {
+export function streakSummary(studiedDays, today) {
   const todayIndex = dayIndex(today);
   const completed = new Set(studiedDays.filter(day => day <= today).map(dayIndex));
-  const frozen = new Set(frozenDays.map(dayIndex));
-  const history = [...new Set([...completed,...frozen])].sort((a, b) => a - b);
+  const history = [...completed].sort((a, b) => a - b);
   let length = 0;
   let best = 0;
   let previous = -Infinity;
   for (const index of history) {
     if (previous + 1 !== index) length = 0;
-    if (completed.has(index)) length++;
+    length++;
     best = Math.max(best, length);
     previous = index;
   }
@@ -38,7 +37,7 @@ export function streakSummary(studiedDays, today, frozenDays = []) {
     const index = monday + offset;
     return {
       day: isoDay(index),
-      done: completed.has(index), ...(frozen.has(index) && !completed.has(index) ? {frozen:true} : {}),
+      done: completed.has(index),
       today: index === todayIndex,
       future: index > todayIndex,
     };

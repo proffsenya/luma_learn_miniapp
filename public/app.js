@@ -195,6 +195,46 @@ function goalText() {
   return todayDone ? 'Серия за сегодня засчитана' : `Для серии · ${count} из ${goal} ${goal === 1 ? 'слова' : 'слов'}`;
 }
 
+const streakTiers=[
+  [1,'orange','оранжевый'],[3,'red','красный'],[7,'rose','розовый'],
+  [14,'violet','фиолетовый'],[30,'gold','золотой'],[100,'mint','изумрудный']
+];
+function streakLook({current,todayDone,best}) {
+  const phase=todayDone?'lit':current?'cold':best?'lost':'new';
+  const tier=streakTiers.reduce((tier,item)=>item[0]<=current?item:tier,streakTiers[0]);
+  const color=phase==='lit'?tier[1]:phase;
+  const label={cold:'Продли до полуночи',lost:'Серия прервалась',new:'Зажги огонёк',lit:'День засчитан'}[phase];
+  return {phase,color,label};
+}
+
+function streakFire(size) {
+  const {phase}=streakLook(state.streak);
+  return `<span class="fire-symbol" aria-hidden="true">${svg('flame',size)}${phase==='cold'?
+    '<svg class="ice-crystal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 4l3 3 3-3M9 20l3-3 3 3M4 11l4-1-1-4M17 18l-1-4 4-1M4 13l4 1-1 4M17 6l-1 4 4 1"/></svg>':''}</span>`;
+}
+
+function streakLink() {
+  const n=state.streak.current;
+  const days=n+' '+plural(n,['день','дня','дней']);
+  return `<button class="streak-link" data-action="nav-home" aria-label="Серия — ${days}. ${streakLook(state.streak).label}. Открыть серию на главной">${streakFire(36)} ${days}</button>`;
+}
+
+function updateFire() {
+  const shell=app.querySelector('.shell');
+  if(!shell) return;
+  shell.dataset.fire=streakLook(state.streak).color;
+  shell.querySelector('.streak-link').outerHTML=streakLink();
+  const cardPanda=shell.querySelector('.example-line .streak-panda');
+  if(cardPanda) cardPanda.outerHTML=streakPanda();
+}
+
+function streakPanda(snow=false) {
+  const {phase}=streakLook(state.streak);
+  const cold=phase==='cold',sad=cold || phase==='lost';
+  return `<img class="streak-panda" src="/${sad?'pip-cold':'pip'}.webp" alt="">
+    ${cold && snow?'<span class="frost-dust" aria-hidden="true">❄︎<i>✦</i><b>❄︎</b></span>':''}`;
+}
+
 function home() {
   if (round?.interval) return practice();
   if (!state.cards.length) {
@@ -202,7 +242,7 @@ function home() {
     const title = linked ? 'Мои доски Holst' : state.holst?.connected ? 'Добавить доску Holst' : 'Подключить Holst';
     return `<div class="dashboard welcome">
     ${streakCard(state.streak)}
-      <section class="daily"><h1>Мой словарь</h1><p>Добавь первые слова для тренировки</p><img src="/pip.webp" alt=""></section>
+      <section class="daily"><h1>Мой словарь</h1><p>Добавь первые слова для тренировки</p>${streakPanda(true)}</section>
       <section class="panel">
         <span class="source-icon">${svg('link',24)}</span>
         <h2>${linked ? 'Слова с уроков' : 'Перенеси слова из Holst'}</h2>
@@ -213,15 +253,16 @@ function home() {
     </div>`;
   }
   const {goal,count,todayDone} = state.streak;
+  const {phase}=streakLook(state.streak);
   const pending = state.cards.filter(due).length;
   return `<div class="dashboard">
     ${streakCard(state.streak)}
     <section class="daily">
-      <h1>${todayDone ? 'Цель достигнута!' : 'Цель на сегодня'}</h1>
+      <h1>${todayDone ? 'Цель достигнута!' : phase==='cold'?'Согрей панду':phase==='lost'?'Начни новую серию':'Цель на сегодня'}</h1>
       <p>${todayDone ? 'Серия засчитана' : `Верно <b>${count}</b> из ${goal} ${goal === 1 ? 'слова' : 'слов'}`}</p>
       ${goal ? `<div class="goal-bar" aria-hidden="true">${Array.from({length:goal},(_,i) => `<i class="${i<count?'won':''}"></i>`).join('')}</div>` : ''}
       ${button('Начать микс','review-mix','arrow','mix-start')}
-      <img src="/pip.webp" alt="">
+      ${streakPanda(true)}
     </section>
     ${pairGame()}
     <section class="today"><h2>Мои карточки</h2>
@@ -247,11 +288,7 @@ function refreshPairs() {
     for(const selector of ['.daily','.streak-card']) {
       app.querySelector(selector)?.replaceWith(template.content.querySelector(selector));
     }
-    const n=state.streak.current;
-    const link=app.querySelector('.streak-link');
-    const days=n+' '+plural(n,['день','дня','дней']);
-    link.innerHTML=svg('flame',36)+' '+days;
-    link.setAttribute('aria-label','Серия — '+days+'. Открыть серию на главной');
+    updateFire();
   }
   window.scrollTo(0,y);
 }
@@ -374,7 +411,7 @@ function reviewRound() {
       </div>
       <div class="example-line">
         <div class="hint-area" aria-live="polite">${reviewHint()}</div>
-        <img src="/pip.webp" alt="">
+        ${streakPanda()}
       </div>
     </article>
     <div class="actions">${reviewActions()}</div>
@@ -925,7 +962,7 @@ function showReward(result, hit) {
   const day = state.progress.days.at(-1);
   day.count = (day.count || 0)+1;
   const message = [
-    result.newStudyDay && 'День засчитан!',
+    result.newStudyDay && (state.streak.current>1?'Серия продлена!':'Огонёк зажжён!'),
     r.levelUp && 'Уровень '+r.level+'!',
     r.bonus && 'Комбо ×'+r.combo+'!',
     !hit && 'Попробуй ещё, ты справишься!',
@@ -942,14 +979,14 @@ function levelPanel() {
   const {xp,combo} = state.progress;
   const {level,earned,required}=levelProgress(xp);
   return `<section class="panel levels">
-    <div class="level-head">${panda(true)}<div><h2>Уровень ${level}</h2><small>До уровня ${level+1} осталось ${formatCount(required-earned)} XP</small></div></div>
+    <div class="level-head">${['cold','lost'].includes(streakLook(state.streak).phase)?'<img class="panda streak-panda" src="/pip-cold.webp" alt="">':panda(true)}<div><h2>Уровень ${level}</h2><small>До уровня ${level+1} осталось ${formatCount(required-earned)} XP</small></div></div>
     <div class="level-track"><progress value="${earned}" max="${required}" aria-label="Прогресс до уровня ${level+1}"></progress>
       <strong>${formatCount(earned)} / ${formatCount(required)} XP</strong></div>
     <div class="level-total"><span>Всего накоплено</span><strong>${formatCount(xp)} XP</strong></div>
-    <div class="level-footer"><span>⚡ Комбо ×${combo}</span><span>❄️ ${state.streak.freezeReady ? 'Заморозка готова' : 'Снова '+shortDate(state.streak.refill)}</span></div>
+    <div class="level-footer"><span>⚡ Комбо ×${combo}</span><span>${streakLook(state.streak).label}</span></div>
     <details><summary>Как это работает</summary>
     Шкала показывает опыт с начала текущего уровня. При повышении лишние очки переходят на следующий уровень. До второго уровня нужно 100 XP. Каждый следующий переход стоит на 50 XP больше. За верный ответ даём 5 XP. Бонус 10 XP за завершение раунда получишь, если ответишь правильно хотя бы раз. За 3, 5 и каждые 10 верных ответов подряд в течение дня добавляем 3, 5 и 10 XP соответственно. Ошибка обнуляет комбо.
-    <p>Заморозка автоматически защищает серию на один пропущенный день. Он не добавляет дней к серии. Заморозка восстанавливается через 7 дней.</p></details>
+    <p>В полночь огонёк и панда замерзают. Выполни цель до следующей полуночи, чтобы отогреть их и продлить серию. Пропустишь день — серия начнётся заново.</p></details>
   </section>`;
 }
 
@@ -969,10 +1006,9 @@ function statsPanel() {
     <h3>Активность за 30 дней</h3>
     <div class="heatmap">${weekdays.map(d=>`<span>${d}</span>`).join('')}${'<i></i>'.repeat(offset)}
       ${days.map(({day,count})=>{
-        const ice = state.streak.frozen.includes(day);
         const strength = count===null ? 'past' : count>=20?4:count>=10?3:count>=5?2:count?1:0;
-        const label = shortDate(day)+' · '+(count===null?'была активность':count+' '+plural(count,['ответ','ответа','ответов']))+(ice?' · заморозка':'');
-        return `<button data-action="activity" data-value="${label}" aria-label="${label}" data-heat="${strength}">${ice?'❄':Number(day.slice(-2))}</button>`;
+        const label = shortDate(day)+' · '+(count===null?'была активность':count+' '+plural(count,['ответ','ответа','ответов']));
+        return `<button data-action="activity" data-value="${label}" aria-label="${label}" data-heat="${strength}">${Number(day.slice(-2))}</button>`;
       }).join('')}
     </div>
     <div class="heat-key">Меньше ${[0,1,2,3,4].map(n=>`<i data-heat="${n}"></i>`).join('')} Больше</div>
@@ -1023,7 +1059,7 @@ function openGuide() {
     ]],
     ['Прогресс', [
       ['flame','Дневная цель и серия','Выбери цель в профиле. За день нужно правильно ответить на заданное число разных слов. Одно слово учитывается только раз в день, даже в разных режимах. Если слов меньше цели, достаточно пройти весь словарь.',
-        'Выполняй цель каждый день, чтобы продлить серию. Заморозка автоматически защитит один пропущенный день и восстановится через 7 дней.'],
+        'В начале нового дня панда и огонёк замерзают. Выполни цель до полуночи, иначе серия прервётся. Цвет зависит от числа дней подряд. '+streakTiers.map(([days,,name])=>days+' — '+name).join(', ')+'.'],
       ['sparkle','XP, уровни и комбо','За верный ответ получаешь 5 XP. Если в раунде есть верный ответ, за завершение получишь ещё 10 XP. До второго уровня нужно 100 XP, затем 150, 200 и так далее. За 3, 5 и каждые 10 верных ответов подряд получаешь бонус. Ошибка сбрасывает комбо, но сохраняет прогресс дня.']
     ]]
   ];
@@ -1326,25 +1362,26 @@ function profile() {
 
 function streakCard(streak) {
   const {level,earned,required}=levelProgress(state.progress.xp);
-  const caption = streak.todayDone ? 'Сегодняшняя практика засчитана.' : 'Отвечай правильно на разные слова в любой тренировке.';
+  const {label}=streakLook(streak);
+  const caption = streak.todayDone ? 'Сегодняшняя практика засчитана.' : 'Выполни цель до полуночи, чтобы зажечь огонёк.';
   const days = plural(streak.current, ['день', 'дня', 'дней']);
   return `<section class="streak-card" aria-labelledby="streak-title">
     <div class="streak-header" title="${caption}">
-      <span class="streak-flame ${streak.current ? 'is-lit' : ''}">${svg('flame', 30)}</span>
+      <span class="streak-flame ${streak.todayDone ? 'is-lit' : ''}">${streakFire(30)}</span>
       <div><h2 id="streak-title">Серия дней</h2><p><strong>${streak.current}</strong> ${days} подряд</p></div>
       <button class="record" data-action="nav-profile" aria-label="Уровень ${level}, ${earned} из ${required} XP, открыть профиль"><b>Ур. ${level}</b> · ${earned}/${required} XP</button>
     </div>
     <ol class="week" aria-label="Практика за неделю">${streak.week.map((entry, index) => {
       const date = weekDate.format(new Date(entry.day + 'T00:00:00Z'));
-      const status = entry.frozen ? 'заморозка серии' : entry.done ? 'практика засчитана' : entry.future ? 'предстоящий день' : 'без практики';
+      const status = entry.done ? 'практика засчитана' : entry.future ? 'предстоящий день' : 'без практики';
       return `<li class="week-day ${entry.done ? 'done' : ''}" ${entry.today ? 'aria-current="date"' : ''}>
         <span class="sr-only">${escape(date)}, ${status}</span>
         <span aria-hidden="true">${weekdays[index]}</span>
-        <span class="day-mark" aria-hidden="true">${entry.frozen ? '❄' : entry.done ? svg('check', 17) : '<span></span>'}</span>
+        <span class="day-mark" aria-hidden="true">${entry.done ? svg('check', 17) : '<span></span>'}</span>
       </li>`;
     }).join('')}</ol>
     <p class="sr-only">${caption}</p>
-    <div class="streak-details"><span>Рекорд · ${streak.best} ${plural(streak.best,['день','дня','дней'])}</span><span>❄ ${streak.freezeReady ? 'Заморозка готова' : 'Снова '+shortDate(streak.refill)}</span></div>
+    <div class="streak-details"><span>Рекорд · ${streak.best} ${plural(streak.best,['день','дня','дней'])}</span><strong>${label}</strong></div>
   </section>`;
 }
 function dictionary() {
@@ -1790,6 +1827,7 @@ async function startBlitz(control) {
 
 function updateCard(card,result) {
   state.streak=result.streak;
+  if(result.newStudyDay) updateFire();
   card.due=result.due;
   card.stage=result.stage;
   card.correct_streak=result.correct_streak;
@@ -1865,11 +1903,10 @@ function mode(icon, title, copy, action, enabled) {
 const pages = { home, dictionary, practice, profile };
 function render() {
   if (!state) return;
-  const n = state.streak.current;
-  app.innerHTML = `<div class="shell">
+  app.innerHTML = `<div class="shell" data-fire="${streakLook(state.streak).color}">
     <aside class="sidebar">
     <button class="brand" data-action="nav-home"><img src="/favicon.svg" width="36" alt="">Luma</button>
-    <button class="streak-link" data-action="nav-home" aria-label="Серия — ${n} ${plural(n,['день','дня','дней'])}. Открыть серию на главной">${svg('flame',36)} ${n} ${plural(n,['день','дня','дней'])}</button>
+    ${streakLink()}
     <button class="quick-add" data-action="import" aria-label="Добавить слова">${svg('plus',22)}</button>
     <nav aria-label="Разделы">${tabs.map(([id, title, icon]) => `<button class="nav-item ${screen === id ? 'active' : ''}" ${screen === id ? 'aria-current="page"' : ''} data-action="nav-${id}">${svg(icon, 20)}<span>${title}</span></button>`).join('')}</nav></aside>
     <main class="content">${pages[screen]()}</main>
@@ -2357,7 +2394,22 @@ document.addEventListener('submit', async event => {
 });
 
 async function resumeLessons() {
-  if (!state || !canRefresh()) return;
+  if (!state || document.hidden) return;
+  if (!canRefresh()) {
+    const prior=state.streak;
+    const now=new Date();
+    const day=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    if(prior.week.some(entry=>entry.today && entry.day===day)) return;
+    try {
+      const {streak,progress}=await api('/state');
+      if(state.streak!==prior) return;
+      state.streak=streak;
+      state.progress=progress;
+      updateFire();
+      if(screen==='home' && !round && !game?.busy) render();
+    } catch { /* The next state refresh will retry. */ }
+    return;
+  }
   const previous=new Set(state.holst?.drafts?.map(d=>d.draft));
   try {
     await load({background:true});
@@ -2396,6 +2448,16 @@ async function boot() {
   if(first) previewLesson(first.draft,first.draft===requested && params.get('skip')==='1');
   else if(requested) notice('Подборка уже обработана или недоступна.');
   setInterval(resumeLessons, 30_000);
+  // A new local day must not interrupt a recording or discard a typed answer.
+  function scheduleMidnight() {
+    const midnight=new Date();
+    midnight.setHours(24,0,0,100);
+    setTimeout(()=>{
+      scheduleMidnight();
+      resumeLessons();
+    },Math.max(100,midnight.getTime()-Date.now()));
+  }
+  scheduleMidnight();
   // Poll Luma for progress only. Reading state never starts a Holst sync.
   setInterval(() => {
     if (screen === 'profile' && (state?.holst?.lessonJob?.running || state?.holst?.boards.some(b => b.running))) refresh();

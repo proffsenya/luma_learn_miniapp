@@ -3,7 +3,7 @@ import {database} from './database.mjs';
 import {cliStore} from './holst-cli.mjs';
 import {boardStore} from './boards.mjs';
 import {streakSummary} from './streak.mjs';
-import {progressStore,score,shiftDay} from './progress.mjs';
+import {progressStore,score} from './progress.mjs';
 
 const DAY = 86_400_000;
 const intervals = [1,3,7,14,30];
@@ -59,12 +59,10 @@ export async function openStore(config) {
     },
     streak(user,today) {
       return db.transaction(user,async tx=>{
-        const frozen = await progress.protection(tx,user,today);
         const days = await tx.all('SELECT day FROM study_days WHERE user_id=$1 AND day<=$2',user,today);
-        const summary = streakSummary(days.map(r=>r.day),today,frozen);
-        const refill = frozen.length ? shiftDay(frozen.at(-1),7) : null;
+        const summary = streakSummary(days.map(r=>r.day),today);
         const {target,count,size} = await goalStatus(tx,user,today);
-        return {...summary,freezeReady:!refill || refill<=today,refill,frozen:frozen.filter(d=>d>=shiftDay(today,-29)),
+        return {...summary,
           count,target,goal:summary.todayDone ? count : Math.min(target,size)};
       });
     },

@@ -637,3 +637,46 @@ dialog:has(.owner-panel) h2 { font-size: 19px; }
   .report-switch button,.owner-report small { font-size:12px; }
   .retention>div { padding:8px; }
 }
+
+/* The flame and daily mascot follow the same streak milestone. */
+[data-fire] { --fire:#ff6409; --core:#ffe570; --fur:none; }
+[data-fire=new] { --fire:#cc7c3b; --core:#ffe3ac; }
+[data-fire=red] { --fire:#f23d36; --core:#ffc56e; --fur:hue-rotate(-23deg) saturate(1.18); }
+[data-fire=rose] { --fire:#ed307c; --core:#ffcfdf; --fur:hue-rotate(-53deg); }
+[data-fire=violet] { --fire:#9144ef; --core:#f7cfff; --fur:hue-rotate(-105deg); }
+[data-fire=gold] { --fire:#e99700; --core:#fffaa7; --fur:hue-rotate(25deg) saturate(1.35) brightness(1.12); }
+[data-fire=mint] { --fire:#00a47f; --core:#baffdf; --fur:hue-rotate(132deg); }
+[data-fire=cold] { --fire:#278ee9; --core:#c1f9ff; --fur:hue-rotate(188deg) saturate(.74) brightness(1.12); }
+[data-fire=lost] { --fire:#8798ad; --core:#dfe9f1; --fur:grayscale(.76); }
+.fire-symbol { position:relative; display:inline-flex; align-items:center; justify-content:center; }
+.fire-symbol svg:first-child { color:var(--fire); filter:drop-shadow(0 2px 3px color-mix(in srgb,var(--fire) 24%,transparent)); }
+.fire-symbol svg:first-child path+path { fill:var(--core); }
+.fire-symbol .ice-crystal { position:absolute; right:-2px; bottom:0; width:52%; height:52%; background:#f4fcff; color:#1674c9; border-radius:50%; filter:none; }
+[data-fire] .streak-panda, [data-fire] .level-head svg.panda { filter:var(--fur); }
+[data-fire] .daily .streak-panda { pointer-events:none; }
+[data-fire] .sidebar .streak-link, [data-fire] .streak-flame {
+  background:color-mix(in srgb,var(--fire) 16%,var(--paper)); color:color-mix(in srgb,var(--fire) 55%,var(--ink));
+}
+[data-fire] .streak-flame { background:color-mix(in srgb,var(--fire) 21%,var(--paper)); }
+[data-fire] .streak-card { background:color-mix(in srgb,var(--fire) 7%,var(--paper)); border-color:color-mix(in srgb,var(--fire) 27%,var(--paper)); }
+[data-fire] .streak-card :is(h2,p,p strong,.week-day,.streak-details,.record,.record b) { color:color-mix(in srgb,var(--fire) 24%,var(--ink)); }
+[data-fire] .streak-card .record { background:var(--paper); border-color:color-mix(in srgb,var(--fire) 25%,var(--paper)); }
+[data-fire] .week-day:not(.done) .day-mark { background:color-mix(in srgb,var(--fire) 10%,var(--paper)); color:color-mix(in srgb,var(--fire) 48%,var(--paper)); }
+[data-fire] .week-day.done .day-mark { background:color-mix(in srgb,var(--fire) 25%,var(--paper)); color:color-mix(in srgb,var(--fire) 48%,var(--ink)); border-color:transparent; }
+[data-fire] .week-day[aria-current=date] .day-mark { border-color:var(--fire); }
+[data-fire=cold] .week-day.done .day-mark { background:#ffdeb0; color:#974112; }
+[data-fire=cold] .daily { background:linear-gradient(118deg,#214eb6,#368ced 75%,#78ceff); }
+[data-fire=cold] .daily .streak-panda,[data-fire=lost] .daily .streak-panda { transform:rotate(4deg); bottom:-15px; }
+[data-fire=lost] .daily { background:linear-gradient(120deg,#344779,#647eb9); }
+.frost-dust { position:absolute; right:30%; top:8%; color:#dcfaff; font-size:21px; pointer-events:none; }
+.frost-dust i,.frost-dust b { position:absolute; font-size:14px; font-style:normal; }
+.frost-dust i { top:28px; right:24px; }
+.frost-dust b { left:26cqi; top:10px; }
+@keyframes snow-float { to { transform:translateY(6px) rotate(5deg); } }
+@keyframes chilly { 0%,10%,20%,100% { translate:0; } 5%,15% { translate:2px 1px; } }
+@keyframes ignite { 0% { scale:.72; } 55% { scale:1.15; } 100% { scale:1; } }
+@media(prefers-reduced-motion:no-preference) {
+  :root[data-motion=on] .frost-dust { animation:snow-float 2s ease-in-out infinite alternate; }
+  :root[data-motion=on] [data-fire=cold] .daily .streak-panda { animation:chilly 3.6s ease-in-out infinite; }
+  :root[data-motion=on] .streak-flame.is-lit .fire-symbol { animation:ignite .45s ease-out; }
+}

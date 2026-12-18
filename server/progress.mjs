@@ -81,15 +81,6 @@ export function progressStore(db) {
         return result;
       });
     },
-    async protection(tx,user,day) {
-      const prior = shiftDay(day,-1);
-      await tx.run(`INSERT INTO freezes(user_id,day) SELECT $1::text,$2::text
-        WHERE EXISTS(SELECT 1 FROM study_days WHERE user_id=$1 AND day=$3)
-        AND NOT EXISTS(SELECT 1 FROM study_days WHERE user_id=$1 AND day=$2)
-        AND NOT EXISTS(SELECT 1 FROM freezes WHERE user_id=$1 AND day>$4 AND day<=$5)
-        ON CONFLICT DO NOTHING`,user,prior,shiftDay(day,-2),shiftDay(prior,-7),day);
-      return (await tx.all('SELECT day FROM freezes WHERE user_id=$1 AND day<=$2 ORDER BY day',user,day)).map(r=>r.day);
-    },
     async state(user,day) {
       const {xp,combo} = await db.one(`SELECT coalesce(sum(xp),0) xp,coalesce(max(combo) FILTER(WHERE day=$2),0) combo
         FROM game_days WHERE user_id=$1`,user,day);

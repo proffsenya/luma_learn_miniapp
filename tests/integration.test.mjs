@@ -973,7 +973,7 @@ test('Блиц засчитывает только первые 60 секунд 
   assert.equal((await post('blitz/finish',{id})).body.reward,undefined);
 });
 
-test('Автозаморозка сохраняет длину серии, не даёт лишний день и восстанавливается', async ()=>{
+test('Новый день оставляет серию до полуночи, пропущенный день прерывает её даже при старой заморозке', async ()=>{
   const {openStore}=await import('../server/store.mjs');
   const db=await openStore(await isolated());
   try {
@@ -982,17 +982,16 @@ test('Автозаморозка сохраняет длину серии, не 
     const study=day=>db.review('one',1,true,'2026-12-'+day);
     const state=day=>db.streak('one','2026-12-'+day);
     await study(10);await study(11);
-    assert.equal((await state(13)).current,2);
-    assert.equal((await state(13)).freezeReady,false);
-    assert.deepEqual((await state(13)).frozen,['2026-12-12']);
+    assert.equal((await state(12)).current,2);
+    assert.equal((await state(12)).todayDone,false);
+    await db.db.run("INSERT INTO freezes VALUES('one','2026-12-12')");
+    assert.equal((await state(13)).current,0);
+    assert.equal((await state(13)).best,2);
     await study(13);
-    assert.equal((await state(13)).current,3);
+    assert.equal((await state(13)).current,1);
+    assert.equal((await state(13)).todayDone,true);
     assert.equal((await state(15)).current,0);
-    for(let i=15;i<=18;i++)await study(i);
-    assert.equal((await state(19)).freezeReady,true);
-    assert.equal((await state(20)).current,4);
-    assert.equal((await state(20)).best,4);
-    assert.equal((await state(20)).freezeReady,false);
+    assert.equal((await db.db.one('SELECT count(*) AS n FROM freezes')).n,1);
   } finally {db.close();}
 });
 

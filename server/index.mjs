@@ -32,6 +32,7 @@ const PATHS = new Map([
   ['/app.js', ['app.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
+  ['/pip-cold.webp', ['pip-cold.webp', 'image/webp']],
   ['/pip.webp', ['pip.webp', 'image/webp']],
 ]);
 const hash = value => createHash('sha256').update(value).digest('hex');
