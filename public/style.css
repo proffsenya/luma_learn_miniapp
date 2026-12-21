@@ -563,9 +563,6 @@ dialog:has(.owner-panel) h2 { font-size: 19px; }
 .frame-list label small:empty { display: none; }
 .lesson .frame-list { max-height: min(45dvh, 390px); }
 .lesson .frame-list label { padding: 10px; font-size: 16px; }
-.manual-sticker { display: grid; gap: 8px; padding-bottom: 12px; min-width: 0; }
-.manual-sticker input[type=text] { width: 100%; min-height: 44px; padding: 9px 10px; }
-.manual-sticker label { color: var(--blue); }
 .dialog-header h2 { overflow-wrap: anywhere; }
 .board-row details .button { margin-top: 12px; }
 

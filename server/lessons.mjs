@@ -6,19 +6,15 @@ import {materials,frameContents} from './holst-cli.mjs';
 const stale = () => new ApiError(409,'Подборка изменилась. Открой её заново.');
 const json = JSON.stringify;
 // Keep snapshot fingerprints stable. Only sticker extraction has a new cache version.
-const stickerKey = digest => 'sticker-v2:'+digest;
-function stickerEntries(value) {
-  const lines = value.split(/[\n;,=]+/).map(line=>line
-    .replace(/^[\s*•\d.)-]+/,'').replace(/\*+/g,'')
-    .replace(/\s*[:–—-]?\s*[А-Яа-яЁё].*$/,'').trim()).filter(line=>/[a-z]/i.test(line));
-  return [...new Set(lines)];
+const stickerKey = digest => 'sticker-v3:'+digest;
+function stickerText(value) {
+  return value.split(/[\n·•]+/).map(line=>line.trim().replace(/\\+$/, '').trim())
+    .filter(line=>/[a-z]/i.test(line) && !line.includes('?')).join('\n');
 }
-function withManualEntries(entries,cards) {
-  const terms = new Set(cards.map(c=>normalize(c.term)));
-  return [...cards,...entries.filter(term=>!terms.has(normalize(term))).map(term=>({
-    term,translation:'',manual:true,priority:0
-  }))];
-}
+// Old drafts can contain raw notes without translations. Preserve the original
+// indices so selecting a translated card can never save a different word.
+const visible = card => !card.manual && /[а-яё]/i.test(card.translation);
+const visibleCards = `jsonb_path_query_array(candidates, '$[*] ? (@.translation like_regex "[А-Яа-яЁё]")')`;
 const watchMinutes = 30;
 export function lessons(store,client,extract) {
   const {db,personalDeck}=store;
@@ -30,29 +26,30 @@ export function lessons(store,client,extract) {
   async function analyze(user,board,frame,items,job,changed=null,checkpoint=null) {
     const key=[user,board,frame.id];
     const old=await db.one('SELECT candidates FROM lessons WHERE student=$1 AND board=$2 AND frame=$3',...key);
-    const cached=await db.all('SELECT digest,cards FROM lesson_materials WHERE student=$1 AND board=$2 AND digest=ANY($3::text[])',user,board,[...items].flatMap(([k,item])=>item.sticker?[k,stickerKey(k)]:[k]));
+    const cached=await db.all('SELECT digest,cards FROM lesson_materials WHERE student=$1 AND board=$2 AND digest=ANY($3::text[])',user,board,[...items].flatMap(([k,item])=>item.sticker?[k,'sticker-v2:'+k,stickerKey(k)]:[k]));
     const cache=new Map(cached.map(r=>[r.digest,r.cards]));
     const pool=new Map();
     function rank(card) {
       const term=normalize(card.term);
       if (!pool.has(term) || pool.get(term).priority<card.priority) pool.set(term,card);
     }
-    const previous=new Set(old?.candidates.map(c=>normalize(c.term)));
+    const previous=new Set(old?.candidates.filter(visible).map(c=>normalize(c.term)));
     job.total=items.size;
     for (const [digest,item] of items) {
       if (job.cancelled()) return;
-      const entries=item.sticker ? stickerEntries(item.value) : [];
       const cacheKey=item.sticker ? stickerKey(digest) : digest;
       let cards=cache.get(cacheKey);
-      if (item.sticker && !cards) {
-        const legacy=cache.get(digest);
-        if (legacy?.length && entries.every(t=>legacy.some(c=>normalize(c.term)===normalize(t)))) cards=legacy;
-      }
       const fresh=!changed || changed.has(digest);
+      if (item.sticker && !cards) {
+        const legacy=cache.get('sticker-v2:'+digest) ?? cache.get(digest);
+        if (legacy && (!fresh || (legacy.length && legacy.every(visible)))) cards=legacy.filter(visible);
+      }
       if (!cards && fresh) {
+        const value=item.sticker ? stickerText(item.value) : item.value;
+        if (item.sticker && !value) { job.processed++; continue; }
         let source;
         try {
-          source=item.id ? {type:'image',value:await client.image(user,board,item.id)} : {type:'text',value:item.value};
+          source=item.id ? {type:'image',value:await client.image(user,board,item.id)} : {type:'text',value};
         } catch(e) {
           if (![400,413].includes(e.status)) throw e;
           job.warning='Часть изображений пропущена из-за формата или размера.';
@@ -62,19 +59,18 @@ export function lessons(store,client,extract) {
           const card=cleanCard(input);
           return card ? [{...card,priority:input.priority ?? (card.phrasal ? 85 : 70)}] : [];
         });
-        if (item.sticker) cards=withManualEntries(entries,cards);
+
         // Keep completed calls even when a later material fails or the app is restarted.
         await db.run('INSERT INTO lesson_materials VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',user,board,cacheKey,json(cards));
       }
       if (cards) {
-
         for (const card of cards) if (fresh || previous.has(normalize(card.term))) rank(card);
       }
       job.processed++;
     }
     if (job.cancelled()) return;
     const known=new Set((await db.all('SELECT term_key FROM cards WHERE deck=$1',personalDeck(user))).map(r=>r.term_key));
-    const cards=[...pool.values()].filter(c=>!known.has(normalize(c.term))).sort((a,b)=>b.priority-a.priority);
+    const cards=[...pool.values()].filter(c=>visible(c) && !known.has(normalize(c.term))).sort((a,b)=>b.priority-a.priority);
     const count=cards.filter(c=>!previous.has(normalize(c.term))).length;
     const id=cards.length ? randomUUID() : null;
     await db.transaction(user,async tx=>{
@@ -88,7 +84,7 @@ export function lessons(store,client,extract) {
     });
     job.draft=id;
   }
-  async function decide(user,{id,selected,edits={}},skip) {
+  async function decide(user,{id,selected},skip) {
     return db.transaction(user,async tx=>{
       const row=await draft(user,id,tx);
       const deck=personalDeck(user);
@@ -97,15 +93,8 @@ export function lessons(store,client,extract) {
         if (!Array.isArray(selected)||!selected.length||selected.length>row.candidates.length||
           selected.some(i=>!Number.isInteger(i)||!row.candidates[i])) throw stale();
         for (const i of new Set(selected)) {
-          let card=row.candidates[i];
-          if (card.manual) {
-            const edit=edits?.[i];
-            if (typeof edit?.term!=='string' || edit.term.trim().length>100 ||
-                typeof edit.translation!=='string' || edit.translation.trim().length>200)
-              throw new ApiError(400,'Проверь слово и перевод со стикера.');
-            card=cleanCard({term:edit.term,translation:edit.translation});
-            if (!card) throw new ApiError(400,'Укажи слово по-английски и перевод по-русски.');
-          }
+          const card=row.candidates[i];
+          if (!visible(card)) throw stale();
           if (await insertCard(tx,deck,card,'holst'))
             records.push(await tx.one('SELECT * FROM cards WHERE deck=$1 AND term_key=$2',deck,normalize(card.term)));
         }
@@ -147,15 +136,16 @@ export function lessons(store,client,extract) {
       }
     }
     client.cachePreviews?.(student,board,nodes);
-    const next={};
+    // Remember previously seen content even if Holst briefly omits a frame or object.
+    const next={...snapshot};
     for (const f of nodes.values()) {
       if (f.kind!=='frame'||!/^[a-f0-9-]{36}$/i.test(f.id)) continue;
       const items=materials(frameContents(nodes,f.id,true));
-      next[f.id]=[...items.keys()];
-      if (!snapshot) continue;
+      if (!snapshot) { next[f.id]=[...items.keys()]; continue; }
       const before=new Set(snapshot[f.id]);
-      const changed=new Set(next[f.id].filter(k=>!before.has(k)));
-      if (changed.size || before.size!==items.size) {
+      const changed=new Set([...items.keys()].filter(k=>!before.has(k)));
+      if (changed.size) {
+        next[f.id]=[...before,...changed];
         snapshot[f.id]=next[f.id];
         await analyze(student,board,{id:f.id,title:f.text?.trim()||f.id},items,job,changed,{snapshot,id});
         if (job.cancelled()) return;
@@ -167,15 +157,15 @@ export function lessons(store,client,extract) {
     async preview(user,id) {
       const {title,candidates}=await draft(user,id);
       const known=new Set((await db.all('SELECT term_key FROM cards WHERE deck=$1',personalDeck(user))).map(r=>r.term_key));
-      const cards=candidates.map((c,index)=>({...c,index})).filter(c=>!known.has(normalize(c.term)));
-      return {title,id,cards:cards.map(({term,translation,index,manual})=>({term,translation,index,checked:!manual,...manual && {manual:true}}))};
+      const cards=candidates.map((c,index)=>({...c,index})).filter(c=>visible(c) && !known.has(normalize(c.term)));
+      return {title,id,cards:cards.map(({term,translation,index})=>({term,translation,index,checked:true}))};
     },
     async state(user) {
-      const drafts=await db.all('SELECT board,title,draft,jsonb_array_length(candidates) AS count FROM lessons WHERE student=$1 AND draft IS NOT NULL ORDER BY updated DESC',user);
+      const drafts=(await db.all(`SELECT board,title,draft,jsonb_array_length(${visibleCards}) AS count FROM lessons WHERE student=$1 AND draft IS NOT NULL ORDER BY updated DESC`,user)).filter(d=>d.count>0);
       const last=await db.one('SELECT title,batch,jsonb_array_length(records) AS count FROM lesson_undo WHERE student=$1',user);
       return {drafts,last};
     },
-    history:(user,board)=>db.all('SELECT frame,added,draft FROM lessons WHERE student=$1 AND board=$2',user,board),
+    history:(user,board)=>db.all(`SELECT frame,added,CASE WHEN jsonb_array_length(${visibleCards})>0 THEN draft END AS draft FROM lessons WHERE student=$1 AND board=$2`,user,board),
     async forget(user,board) {
       await db.transaction(user,async tx=>{
         await tx.run('DELETE FROM lesson_materials WHERE student=$1 AND ($2::text IS NULL OR board=$2)',user,board);

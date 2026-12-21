@@ -125,7 +125,8 @@ export function notifications(db,{local,botToken,ownerId,send,streak}) {
     const enabled=await db.one('SELECT zone FROM notification_settings WHERE user_id=$1 AND '+flags[kind],id);
     const completed=enabled&&kind==='streak'&&await db.one('SELECT 1 FROM study_days WHERE user_id=$1 AND day=$2',id,batch);
     const lesson=kind==='lesson' && !local && await db.one(`SELECT 1 FROM lessons l JOIN cli_boards b ON b.student=l.student AND b.board=l.board
-      JOIN lesson_watch w ON w.binding=b.id WHERE l.student=$1 AND draft=$2`,id,batch);
+      JOIN lesson_watch w ON w.binding=b.id WHERE l.student=$1 AND draft=$2
+      AND jsonb_path_exists(l.candidates, '$[*] ? (@.translation like_regex "[А-Яа-яЁё]")')`,id,batch);
     if(enabled&&!completed&&(lesson||kind==='news'||(now-item.created<3600000 && studyDay(enabled.zone)===batch))){
       try {
         const markup=lesson ? {inline_keyboard:[['Посмотреть слова','Пропустить'].map((text,i)=>({

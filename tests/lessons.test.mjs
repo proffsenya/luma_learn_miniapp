@@ -34,6 +34,12 @@ test('Holst — новые уроки, уведомление, предпрос�
   await check();
   await check();
   assert.deepEqual(calls,[]);
+  const sticker=objects.pop();
+  await check();
+  objects.push(sticker);
+  await check();
+  assert.deepEqual(calls,[]);
+  assert.equal(sent.length,0);
   const second=randomUUID();
   objects.push({id:second,kind:'frame',text:'27. Travel'},{id:randomUUID(),kind:'text',parent:second,text:'travel'});
   await check();
@@ -164,33 +170,40 @@ test('Автопроверка каждые 30 минут сохраняет с�
   assert.equal((await cli.state(user)).drafts[0].count,1);
 });
 
-test('Стикер с пустым старым кешем проверяется один раз, пустой ответ можно исправить',async t=>{
+test('Стикеры без перевода и вопросы не попадают в подборку и уведомления',async t=>{
   const store=await openStore(await isolated());
   const frame=randomUUID(),board=randomUUID(),user='77';
-  const item={id:randomUUID(),kind:'sticker',parent:frame,text:'Unusualword'};
-  const {materials}=await import('../server/holst-cli.mjs');
-  const [digest]=materials([item]).keys();
-  const {lessons}=await import('../server/lessons.mjs');
-  let calls=0;
-  const service=lessons(store,{},async source=>{
-    assert.equal(source.sticker,true);
-    calls++;
-    return [];
+  const objects=[{kind:'frame',id:frame,text:'Lesson'}];
+  const calls=[];
+  const client={connected:()=>true,waiting:()=>false,close(){},async *pages(){yield objects;}};
+  const cli=cliService(client,store,null,()=>true,async ({value})=>{
+    calls.push(value);
+    return value==='introduce\nadvantages' ? [{term:'introduce',translation:'представлять'},{term:'advantages',translation:'преимущества'}] : [];
   });
-  t.after(()=>store.close());
+  t.after(async()=>{cli.close();await store.close();});
   await store.user(user,'E');
-  await store.db.run('INSERT INTO lesson_materials VALUES($1,$2,$3,$4)',user,board,digest,'[]');
-  const job={cancelled:()=>false,processed:0};
-  for(let n=0;n<2;n++) await service.analyze(user,board,{id:frame,title:'Test'},materials([item]),job);
-  assert.equal(calls,1);
-  const id=job.draft;
-  const {cards}=await service.preview(user,id);
-  assert.equal(cards[0].term,item.text);
-  assert.equal(cards[0].manual,true);
-  assert.equal(cards[0].checked,false);
-  await assert.rejects(service.decide(user,{id,selected:[0]}),{status:400});
-  assert.equal((await store.cardsFor(user)).length,0);
-  assert.equal((await service.decide(user,{id,selected:[0],edits:{0:{term:'unusual',translation:'необычный'}}})).added,1);
+  await cli.post(user,'connect',{url:'https://app.holst.so/board/'+board,watch:'on'});
+  const check=async()=>{await store.db.run('UPDATE lesson_watch SET due=0');await cli.tick();};
+  await check();
+  const add=text=>objects.push({kind:'sticker',id:randomUUID(),parent:frame,text});
+  add('Would you like to introduce a new school subject? What would it be?\\');
+  add('Untranslated');
+  await check();
+  assert.equal((await cli.state(user)).drafts.length,0);
+  assert.equal((await store.db.all('SELECT * FROM deliveries')).length,0);
+  add('introduce · advantages');
+  await check();
+  assert.deepEqual(calls,['Untranslated','introduce\nadvantages']);
+  const {draft,count}=(await cli.state(user)).drafts[0];
+  assert.equal(count,2);
+  const old={term:'raw text',translation:'',manual:true};
+  await store.db.run('UPDATE lessons SET candidates=$1::jsonb || candidates',JSON.stringify([old]));
+  assert.equal((await cli.state(user)).drafts[0].count,2);
+  const {cards}=await cli.post(user,'preview',{id:draft});
+  assert.deepEqual(cards.map(c=>[c.index,c.translation]),[[1,'представлять'],[2,'преимущества']]);
+  await assert.rejects(cli.post(user,'save',{id:draft,selected:[0]}),{status:409});
+  await cli.post(user,'save',{id:draft,selected:[2]});
+  assert.equal((await store.cardsFor(user))[0].term,'advantages');
 });
 
 test('Превью доступно при обновлении, ссылки скрыты и разделены по пользователям',async t=>{

@@ -815,12 +815,7 @@ async function previewLesson(id,skip=false) {
         ${cards.length?'<button type="button" data-toggle-all></button>':''}
       </div>
       ${cards.length?'<p class="field-hint">Сними галочки со слов, которые уже знаешь.</p>':''}
-      ${cards.some(c=>c.manual)?'<p class="field-hint">Не все стикеры удалось перевести. Проверь текст и впиши перевод, чтобы добавить слово.</p>':''}
-      <div class="frame-list">${cards.map(c=>c.manual?`<div class="manual-sticker" data-manual="${c.index}">
-        <label><input type="checkbox" name="selected" value="${c.index}" disabled><span>Проверь стикер<small>${escape(c.term)}</small></span></label>
-        <input type="text" aria-label="Слово со стикера" data-term value="${escape(c.term)}" lang="en" maxlength="100" autocapitalize="off">
-        <input type="text" aria-label="Перевод со стикера" data-translation placeholder="Перевод на русский" maxlength="200">
-      </div>`:`<label>
+      <div class="frame-list">${cards.map(c=>`<label>
         <input type="checkbox" name="selected" value="${c.index}" ${c.checked?'checked':''}>
         <span>${escape(c.term)}<small>${escape(c.translation)}</small></span></label>`).join('')}
       </div>
@@ -838,7 +833,7 @@ async function previewLesson(id,skip=false) {
         toggle.hidden=!available;
         toggle.textContent=n===available?'Снять все галочки':'Выбрать все';
       }
-      form.querySelector('[role=status]').textContent=cards.length ? 'Найдено '+cards.length+' · выбрано '+n : 'Все слова уже в словаре.';
+      form.querySelector('[role=status]').textContent=cards.length ? 'Найдено '+cards.length+' · выбрано '+n : 'Новых слов с переводом нет.';
       button.textContent='Добавить '+wordCount(n);
       button.disabled=!n;
     };
@@ -847,14 +842,6 @@ async function previewLesson(id,skip=false) {
       for(const box of boxes) box.checked=select && !box.disabled;
       update();
     });
-    form.oninput=event=>{
-      const row=event.target.closest('[data-manual]');
-      if(!row || event.target.type!=='text') return;
-      const box=row.querySelector('[name=selected]');
-      box.checked=Boolean(row.querySelector('[data-term]').value.trim() && row.querySelector('[data-translation]').value.trim());
-      box.disabled=!box.checked;
-      update();
-    };
     form.onchange=update;
     update();
     if(skip) form.querySelector('[data-action=holst-skip]').click();
@@ -2411,17 +2398,7 @@ document.addEventListener('submit', async event => {
       return;
     }
     if(type==='save-lesson') {
-      const edits={};
-      for(const row of form.querySelectorAll('[data-manual]')){
-        if(!row.querySelector('[name=selected]').checked) continue;
-        const term=row.querySelector('[data-term]'), translation=row.querySelector('[data-translation]');
-        if(!term.value.trim() || !translation.value.trim()){
-          (!term.value.trim()?term:translation).focus();
-          throw new Error('Заполни слово и перевод или сними галочку.');
-        }
-        edits[row.dataset.manual]={term:term.value.trim(),translation:translation.value.trim()};
-      }
-      const result=await lessonPost('save',{id:form.dataset.id,selected:values.getAll('selected').map(Number),edits});
+      const result=await lessonPost('save',{id:form.dataset.id,selected:values.getAll('selected').map(Number)});
       notice('Добавлено '+wordCount(result.added));
     }
     if (type.startsWith('holst-')) {

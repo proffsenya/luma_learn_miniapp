@@ -101,10 +101,9 @@ test('мобильный импорт после повторного откры
   await p.getByRole('button',{name:'Выбрать все'}).click();
   assert.equal(await p.locator('dialog input:checked').count(),2);
   await clear.click();
-  assert.ok(await p.locator('[data-manual] input[type=checkbox]').isDisabled());
-  await p.fill('[data-term]','corrected');
-  await p.fill('[data-translation]','исправленный');
-  assert.ok(await p.locator('[data-manual] input[type=checkbox]').isChecked());
+  assert.equal(await p.locator('dialog input[name=selected]').count(),2);
+  assert.doesNotMatch(await p.locator('dialog').innerText(),/Untranslated|Проверь стикер/);
+  await p.locator('dialog input[name=selected]').first().check();
   assert.equal(await p.locator('dialog button.primary').innerText(),'Добавить 1 слово');
   await click('[data-action=holst-skip]');
   await p.getByRole('heading',{name:'Пропустить подборку?'}).waitFor();
@@ -114,7 +113,7 @@ test('мобильный импорт после повторного откры
   await p.waitForSelector("dialog",{state:"hidden"}); await click("[data-action=nav-profile]");
   await p.getByText(/Последний импорт.*1 слово/).waitFor();
   const saved=await (await p.request.get(new URL('/api/state',p.url()).href)).json();
-  assert.ok(saved.cards.some(c=>c.term==='corrected' && c.translation==='исправленный'));
+  assert.ok(saved.cards.some(c=>c.term==='get along with' && c.translation==='ладить с кем-либо'));
   await click('[data-action=holst-logout]');
   await p.getByRole('button',{name:'Отмена',exact:true}).click();
   assert.ok(await link.isVisible());
