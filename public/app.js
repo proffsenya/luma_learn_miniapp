@@ -2074,13 +2074,69 @@ function importTabs(kinds = [['image', 'Фото'], ['text', 'Список'], ['
 function wordDialog(card, title = 'Редактировать слово') {
   showDialog(title, `${card ? '' : `<div class="filters modal-tabs">${importTabs()}</div>`}
     <form class="form-stack" data-form="card" data-id="${card?.id ?? ''}">
-      <label>Слово или выражение<input name="term" value="${escape(card?.term)}" required maxlength="100" placeholder="На английском"></label>
+      <label>Слово или выражение<input name="term" lang="en" autocomplete="off" autocapitalize="off" value="${escape(card?.term)}" required maxlength="100" placeholder="На английском"></label>
       <label>Перевод<input name="translation" value="${escape(card?.translation)}" required maxlength="200" placeholder="На русском"></label>
+      ${!card && state.imageAnalysis ? '<div class="word-suggestions" aria-live="polite"></div>' : ''}
       <label class="checkbox"><input name="phrasal" type="checkbox" ${card?.phrasal ? 'checked' : ''}> Фразовый глагол</label>
       <label>Транскрипция<input name="ipa" value="${escape(card?.ipa)}" maxlength="80" placeholder="Необязательно"></label>
       <label>Пример<textarea name="example" maxlength="320" placeholder="Предложение на английском">${escape(card?.example)}</textarea></label>
       <div class="form-error"></div><button class="button primary">Сохранить слово</button>
     </form>`);
+  if(!card && state.imageAnalysis) suggestTranslations(dialog.querySelector('form'));
+}
+
+function suggestTranslations(form) {
+  const box=form.querySelector('.word-suggestions');
+  const {term,translation,ipa,example,phrasal}=form.elements;
+  const hint='DeepSeek предложит перевод после паузы в наборе.';
+  const filled=new Set();
+  const reset=field=>{if(field===phrasal) field.checked=false; else field.value='';};
+  let timer,version=0,choices=[],phrasalEdited=false;
+  box.textContent=hint;
+  for(const field of [translation,ipa,example,phrasal]) field.oninput=()=>{
+    filled.delete(field);
+    if(field===phrasal) phrasalEdited=true;
+    if(field===translation) for(const b of box.querySelectorAll('button')) b.setAttribute('aria-pressed','false');
+  };
+  term.oninput=()=>{
+    clearTimeout(timer);
+    const current=++version;
+    for(const field of filled) reset(field);
+    filled.clear();
+    choices=[];
+    box.textContent=hint;
+    const value=term.value.trim();
+    if(!/^[a-z][a-z0-9’' .,/()–-]{0,99}$/i.test(value)) return;
+    const active=()=>current===version && form.isConnected && dialog.open;
+    timer=setTimeout(async()=>{
+      if(!active()) return;
+      box.textContent='Ищем варианты перевода…';
+      try {
+        const result=await post('/suggest',{term:value});
+        if(!active()) return;
+        choices=result.choices;
+        if(!choices.length) { box.textContent='Не нашли перевод. Проверь написание или впиши свой вариант.'; return; }
+        box.innerHTML=`<strong>${svg('sparkle',16)} Переводы DeepSeek</strong>`+
+          choices.map((c,i)=>`<button type="button" aria-pressed="false" data-sense="${i}">
+            <b>${escape(c.translation)}</b>${c.example?`<span lang="en">${escape(c.example)}</span>`:''}</button>`).join('');
+      } catch {
+        if(active()) box.textContent='Подсказки временно недоступны. Можно вписать перевод вручную.';
+      }
+    },850);
+  };
+  box.onclick=event=>{
+    const button=event.target.closest('button[data-sense]');
+    if(!button) return;
+    const choice=choices[button.dataset.sense];
+    for(const b of box.querySelectorAll('button')) b.setAttribute('aria-pressed',String(b===button));
+    for(const field of [translation,ipa,example,phrasal]) {
+      if(field===phrasal && phrasalEdited) continue;
+      if(field!==translation && field!==phrasal && field.value && !filled.has(field)) continue;
+      if(field===phrasal) field.checked=choice.phrasal;
+      else field.value=choice[field.name];
+      filled.add(field);
+    }
+  };
 }
 function begin(mode, cards) {
   const tasks = mode === 'cards' ? cards.map(card => ({mode,card})) :

@@ -13,7 +13,7 @@ import { createServer } from 'node:http';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createDeepSeek, ApiError, cleanCard, imageUrl } from './deepseek.mjs';
+import { createDeepSeek, ApiError, cleanCard, english, imageUrl } from './deepseek.mjs';
 import { openStore, normalize } from './store.mjs';
 import { studyDay } from './streak.mjs';
 
@@ -119,6 +119,39 @@ export async function createApp({
   const activeImports = new Map();
   const deviceSpeech = Boolean((local || speech) && existsSync(tinyPath) && existsSync(new URL('../public/whisper.wasm',import.meta.url)));
   const speechCooldown=new Map();
+  // Keep suggestions out of the dictionary until the user explicitly saves a card.
+  const suggestions=new Map(), lookups=new Map(), usage=new Map();
+  async function suggest(user,input) {
+    if(!apiKey) throw new ApiError(503,'Автоперевод не настроен.');
+    const term=typeof input==='string' ? input.trim().replace(/\s+/g,' ') : '';
+    if(!english.test(term)) throw new ApiError(400,'Введи слово или выражение на английском.');
+    const key=JSON.stringify([user,term]);
+    if(suggestions.has(key)) return suggestions.get(key);
+    if(lookups.has(key)) return lookups.get(key);
+    const now=Date.now();
+    for(const [id,bucket] of usage) if(bucket.until<=now) usage.delete(id);
+    const bucket=usage.get(user) ?? {until:now+60000,count:0};
+    if(bucket.count>=20 || lookups.size>=8) throw new ApiError(429,'Попробуй чуть позже или впиши перевод вручную.');
+    bucket.count++;
+    usage.set(user,bucket);
+    const job=(async()=>{
+      const results=await extract({type:'suggest',value:term});
+      const choices=new Map();
+      for(const entry of results) {
+        const card=cleanCard(entry);
+        if(!card || normalize(card.term)!==normalize(term)) continue;
+        const key=normalize(card.translation);
+        if(!choices.has(key)) choices.set(key,{translation:card.translation,example:card.example,ipa:card.ipa,phrasal:card.phrasal});
+        if(choices.size===3) break;
+      }
+      const result={choices:[...choices.values()]};
+      if(suggestions.size>=500) suggestions.delete(suggestions.keys().next().value);
+      suggestions.set(key,result);
+      return result;
+    })();
+    lookups.set(key,job);
+    try { return await job; } finally { lookups.delete(key); }
+  }
   async function importSource(deck, source, origin, bucket, verify = () => {}) {
     const fingerprint = hash(source.type + '\n' + source.value);
     const prior = await store.getImport(deck, fingerprint);
@@ -265,6 +298,11 @@ export async function createApp({
     }
     if (req.method === 'POST' && route === '/api/import') {
       return importSource(targetDeck, parseSource(body), 'upload', `user:${user.id}`);
+    }
+    if (req.method === 'POST' && route === '/api/suggest') {
+      if(!req.headers['content-type']?.startsWith('application/json') || req.headers['sec-fetch-site']==='cross-site')
+        throw new ApiError(403,'Открой приложение заново.');
+      return suggest(user.id,body.term);
     }
     if (req.method === 'POST' && route === '/api/cards') {
       const card = cleanCard(body);

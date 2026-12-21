@@ -116,6 +116,12 @@ dialog::backdrop { background: #09172a80; }
 .dialog-header h2 { font-size: 22px; letter-spacing: -.04em; }
 .modal-tabs { margin-bottom: 11px; }
 .form-stack { display: grid; gap: 11px; }
+.word-suggestions { display:grid; min-width:0; gap:6px; color:var(--muted); font-size:13px; line-height:1.35; }
+.word-suggestions strong { display:flex; align-items:center; gap:5px; color:var(--blue); }
+.word-suggestions button { display:grid; gap:3px; text-align:left; color:var(--ink); background:var(--background); padding:9px 12px; min-height:44px; align-content:center; border-radius:12px; overflow-wrap:anywhere; }
+.word-suggestions button[aria-pressed=true] { background:var(--blue-soft); box-shadow:inset 0 0 0 2px var(--blue); }
+.word-suggestions b { font-size:15px; font-weight:600; }
+.word-suggestions span { font-size:13px; color:var(--muted); }
 .mode .form-stack { margin-top: 13px; }
 .form-stack label { display: grid; gap: 5px; font-size: 13px; font-weight: 625; }
 input, textarea { min-width: 0; width: 100%; color: var(--ink); border: 1px solid var(--line); background: var(--blue-soft); border-radius: 10px; padding: 9px 10px; font-size: 16px; }
