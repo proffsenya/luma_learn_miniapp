@@ -1,5 +1,5 @@
 import * as device from './voice-device.js';
-import {effects, unlockAudio, toggleEffect, silence, cue, enterTask, clearMotion, pauseEffects} from './effects.js';
+import {effects, unlockAudio, toggleEffect, silence, cue, enterTask, clearMotion, pauseEffects, recordingEffects} from './effects.js';
 import {levelProgress, levelThreshold, shuffle, exercises, gapFor, choices, needsPractice} from './practice.js';
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -1500,7 +1500,7 @@ function stopListening() {
   listener = undefined;
   if (!pending) return;
   clearTimeout(pending.timer);
-  pending.input?.abort();
+  try { pending.input?.abort(); } finally { recordingEffects(false); }
 }
 
 let preferDevice=false, allowFallback=true, modelProgress=null, modelError='';
@@ -1614,6 +1614,7 @@ async function recordSpeech(engine) {
   const canFallback = allowFallback && hasServer();
   const pending = {phase:'permission'};
   listener = pending;
+  recordingEffects(true);
   window.speechSynthesis?.cancel();
   current.voice = {};
   render();

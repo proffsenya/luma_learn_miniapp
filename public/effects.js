@@ -17,6 +17,33 @@ const animations = new Set();
 const tones = new Set();
 let context;
 let paused = document.hidden;
+let recording = false;
+let ownsPlayback = false;
+
+// Only request media playback for game audio. The WebView owns physical routing.
+function playback(enabled) {
+  try {
+    const session = navigator.audioSession;
+    if (!session) return;
+    if (enabled && session.type !== 'playback') {
+      session.type = 'playback';
+      ownsPlayback = true;
+    } else if (!enabled && ownsPlayback) {
+      if (session.type === 'playback') session.type = 'auto';
+      ownsPlayback = false;
+    }
+  } catch { /* Older WebViews may expose a read-only or partial API. */ }
+}
+
+export function recordingEffects(active) {
+  recording = active;
+  if (active) {
+    silence();
+    playback(false);
+  } else if (context && !paused && effects.sound) {
+    unlockAudio();
+  }
+}
 
 function motionAllowed() {
   return effects.motion && !reduced.matches && !paused;
@@ -44,7 +71,10 @@ export function pauseEffects(value) {
   paused = value;
   if (paused) {
     silence();
+    playback(false);
     context?.suspend().catch(() => {});
+  } else if (context && effects.sound && !recording) {
+    unlockAudio();
   }
   syncMotion();
 }
@@ -54,12 +84,23 @@ window.addEventListener('pageshow', () => pauseEffects(document.hidden));
 
 // WebViews can require a user gesture, including after the app resumes.
 export function unlockAudio() {
-  if (!effects.sound || paused) return;
+  if (!effects.sound || paused || recording) return;
   try {
     const Audio = window.AudioContext || window.webkitAudioContext;
     if (!Audio) return;
+    playback(true);
+    if (context?.state === 'closed' || context?.state === 'interrupted') {
+      silence();
+      if (context.state !== 'closed') context.close().catch(() => {});
+      context = undefined;
+    }
     context ??= new Audio();
-    if (context.state !== 'running') context.resume().catch(() => {});
+    const current = context;
+    if (current.state !== 'running') current.resume().catch(() => {
+      if (context !== current || paused || recording) return;
+      context = undefined;
+      current.close().catch(() => {});
+    });
   } catch { /* Practice remains usable without Web Audio. */ }
 }
 
@@ -68,12 +109,14 @@ export function toggleEffect(key) {
   effects[key] = !effects[key];
   try { localStorage.setItem('luma-'+key,effects[key] ? 'on' : 'off'); } catch {}
   if (key === 'motion') syncMotion();
-  else if (!effects.sound) silence();
+  else if (!effects.sound) { silence(); playback(false); }
   else { unlockAudio(); play('right'); }
 }
 
 function play(name) {
-  if (!context || paused || !effects.sound || window.speechSynthesis?.speaking) return;
+  if (paused || recording || !effects.sound || window.speechSynthesis?.speaking) return;
+  unlockAudio();
+  if (!context) return;
   const [duration,spacing,...notes] = cues[name];
   try {
     silence();
