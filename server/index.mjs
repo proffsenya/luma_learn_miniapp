@@ -284,7 +284,7 @@ export async function createApp({
       const card = Number.isSafeInteger(body.cardId) && await store.getCard(body.cardId, user.id);
       if (!card) throw new ApiError(404, 'Слово недоступно.');
       if (body.translation !== card.translation) throw new ApiError(409, 'Перевод изменился. Обнови страницу.');
-      const picked = body.pickedId === undefined ? card : Number.isSafeInteger(body.pickedId) && await store.getCard(body.pickedId,user.id);
+      const picked = body.pickedId === undefined || body.pickedId === card.id ? card : Number.isSafeInteger(body.pickedId) && await store.getCard(body.pickedId,user.id);
       if (!picked) throw new ApiError(404,'Слово недоступно.');
       const match = await store.match(user.id,today,card.id,picked.id===card.id,body.run);
       return { ...match, matched: await store.matched(user.id, today), streak: await store.streak(user.id, today) };

@@ -68,7 +68,7 @@ async function api(path, options = {}) {
   if (!response.ok) {
     if (path === '/personal-holst/start' && result.retryAfterMs > 0)
       codeAvailableAt = Date.now() + result.retryAfterMs;
-    throw new Error(result.error || 'Попробуй ещё раз.');
+    throw Object.assign(new Error(result.error || 'Попробуй ещё раз.'),{status:response.status});
   }
   return result;
 }
@@ -165,7 +165,7 @@ function newGame() {
   }
   const translations = shuffle([...cards]);
   if (translations.length > 1 && translations.every((c,i) => c === cards[i])) translations.push(translations.shift());
-  return { run:newRun(cards.length,'pairs'), cards, translations, solved: new Set(), day: state.streak.week.find(d => d.today).day };
+  return { run:newRun(cards.length,'pairs'), cards, translations, solved: new Set(), queue: [], day: state.streak.week.find(d => d.today).day };
 }
 
 function tile(card, side) {
@@ -183,8 +183,8 @@ function pairGame() {
       game.cards.length < Math.min(3,state.cards.length) && !game.solved.size && !game.selected) game = newGame();
   const { cards, translations, solved } = game;
   return `<section class="pair-game">
-      <header><h2>Найди пары</h2><span aria-live="polite">${solved.size} из ${cards.length}</span></header>
-      ${solved.size === cards.length ? `<div class="won-round">${svg('sparkle',34)}<h3>Все пары найдены! +${game.xp} XP</h3>
+      <header><h2>Найди пары</h2><span aria-live="polite">${pairCount(game)}</span></header>
+      ${!game.queue.length && solved.size === cards.length ? `<div class="won-round">${svg('sparkle',34)}<h3>Все пары найдены! +${game.xp} XP</h3>
         ${button('Следующий раунд','pair-next','arrow')}</div>`
         : `<div class="tiles">${cards.map((c,i) => tile(c,'term') + tile(translations[i],'translation')).join('')}</div>`}
     </section>`;
@@ -252,18 +252,10 @@ function home() {
       ${button('Добавить слово вручную','manual','plus','secondary')}
     </div>`;
   }
-  const {goal,count,todayDone} = state.streak;
-  const {phase}=streakLook(state.streak);
   const pending = state.cards.filter(due).length;
   return `<div class="dashboard">
     ${streakCard(state.streak)}
-    <section class="daily">
-      <h1>${todayDone ? 'Цель достигнута!' : phase==='cold'?'Согрей панду':phase==='lost'?'Начни новую серию':'Цель на сегодня'}</h1>
-      <p>${todayDone ? 'Серия засчитана' : `Верно <b>${count}</b> из ${goal} ${goal === 1 ? 'слова' : 'слов'}`}</p>
-      ${goal ? `<div class="goal-bar" aria-hidden="true">${Array.from({length:goal},(_,i) => `<i class="${i<count?'won':''}"></i>`).join('')}</div>` : ''}
-      ${button('Начать микс','review-mix','arrow','mix-start')}
-      ${streakPanda(true)}
-    </section>
+    ${dailyGoal()}
     ${pairGame()}
     <section class="today"><h2>Мои карточки</h2>
       <button data-action="review-due" data-due-count="${pending}" ${pending ? '' : 'disabled'}>${svg('cards',25)}
@@ -273,29 +265,98 @@ function home() {
     </section></div>`;
 }
 
+function dailyGoal() {
+  const {goal,count,todayDone} = state.streak;
+  const {phase}=streakLook(state.streak);
+  return `<section class="daily">
+      <h1>${todayDone ? 'Цель достигнута!' : phase==='cold'?'Согрей панду':phase==='lost'?'Начни новую серию':'Цель на сегодня'}</h1>
+      <p>${todayDone ? 'Серия засчитана' : `Верно <b>${count}</b> из ${goal} ${goal === 1 ? 'слова' : 'слов'}`}</p>
+      ${goal ? `<div class="goal-bar" aria-hidden="true">${Array.from({length:goal},(_,i) => `<i class="${i<count?'won':''}"></i>`).join('')}</div>` : ''}
+      ${button('Начать микс','review-mix','arrow','mix-start')}
+      ${streakPanda(true)}
+    </section>`;
+}
+
+function pairCount(current) {
+  return current.queue.length && current.solved.size===current.cards.length
+    ? 'Сохраняем…' : current.solved.size+' из '+current.cards.length;
+}
+
 function refreshPairs() {
   const section=app.querySelector('.pair-game');
   if(!section) return;
   const y=window.scrollY;
   const height=section.offsetHeight;
   const template=document.createElement('template');
-  template.innerHTML=screen==='home' ? home() : pairGame();
+  template.innerHTML=pairGame();
   const next=template.content.querySelector('.pair-game');
   // Keep the surrounding page mounted and reserve the grid height on the win screen.
   if(next.querySelector('.won-round')) next.style.minHeight=height+'px';
   section.replaceWith(next);
-  if(screen==='home') {
-    for(const selector of ['.daily','.streak-card']) {
-      app.querySelector(selector)?.replaceWith(template.content.querySelector(selector));
-    }
-    updateFire();
-  }
   window.scrollTo(0,y);
 }
 
-async function pickPair(id, side) {
-  const current = game;
-  if (current.busy || current.solved.has(id)) return;
+function refreshPairProgress() {
+  const y=window.scrollY;
+  if(screen==='home') {
+    app.querySelector('.daily').outerHTML=dailyGoal();
+    app.querySelector('.streak-card').outerHTML=streakCard(state.streak);
+  } else {
+    app.querySelector('.pairs-practice [role=status]').textContent=goalText();
+  }
+  updateFire();
+  window.scrollTo(0,y);
+}
+
+// The server checks run.step in order. Only advance it after a confirmed write.
+async function savePairs(current) {
+  current.busy=true;
+  try {
+    while(current.queue.length) {
+      const answer=current.queue[0];
+      const hit=answer.cardId===answer.pickedId;
+      const controller=new AbortController();
+      const timer=setTimeout(()=>controller.abort(),8000);
+      let result;
+      try {
+        result=await api('/match',{method:'POST',signal:controller.signal,
+          body:JSON.stringify({...answer,run:current.run})});
+      } catch(error) {
+        // A lost response may have committed. Never replay a write automatically.
+        for(const item of current.queue) if(item.cardId===item.pickedId) current.solved.delete(item.cardId);
+        current.queue.length=0;
+        current.selected=null;
+        if(game===current) {
+          const stale=error.status===409 || error.status===404;
+          if(stale) game=newGame();
+          refreshPairs();
+          notice(stale ? error.message : 'Не удалось подтвердить ответы. Проверь соединение и повтори пары.');
+          if(stale) load().catch(()=>{});
+        }
+        return;
+      } finally { clearTimeout(timer); }
+      current.queue.shift();
+      runResult(current,result);
+      if(game!==current) continue;
+      state.matched=result.matched;
+      state.streak=result.streak;
+      const visible=app.querySelector('.pair-game');
+      showReward(result,hit,Boolean(visible && !current.queue.length && !current.selected));
+      if(!visible) continue;
+      const won=!current.queue.length && current.solved.size===current.cards.length;
+      if(hit) refreshPairProgress();
+      if(won) {
+        refreshPairs();
+        cue(result.newStudyDay?'goal':'win','.won-round');
+      } else if(result.newStudyDay) cue('goal');
+    }
+  } finally { current.busy=false; }
+}
+
+function pickPair(id, side) {
+  const current=game;
+  if (current.solved.has(id)) return;
+  if (current.queue.length>=12) return notice('Сохраняем ответы. Подожди немного.');
   if(!current.started) {
     current.started=true;
     trackRun(current.run);
@@ -305,44 +366,34 @@ async function pickPair(id, side) {
     cue('tap');
     current.selected = first?.id === id ? null : { id, side };
     for (const tile of document.querySelectorAll('.tile')) {
+      tile.classList.remove('miss');
       tile.setAttribute('aria-pressed', String(Boolean(current.selected && +tile.dataset.id === id && tile.dataset.value === side)));
     }
     return;
   }
-  current.busy = true;
-  current.selected = null;
-  try {
-    const card = current.cards.find(c => c.id === id);
-    stateRequest++;
-    const pending = post('/match', {cardId:id, pickedId:first.id, translation:card.translation,run:current.run});
-    if (first.id !== id) {
-      const wrong = document.querySelectorAll(`.tile[aria-pressed=true], .tile[data-id="${id}"][data-value="${side}"]`);
-      cue('miss');
-      wrong.forEach(tile => tile.classList.add('miss'));
-      const [miss] = await Promise.all([pending,new Promise(resolve => setTimeout(resolve, 380))]);
-      runResult(current,miss);
-      if (screen==='home' || round?.mode==='pairs') showReward(miss,false);
-      wrong.forEach(tile => { tile.classList.remove('miss'); tile.setAttribute('aria-pressed','false'); });
-      return;
+  current.selected=null;
+  const card=current.cards.find(c=>c.id===id);
+  stateRequest++;
+  current.queue.push({cardId:id,pickedId:first.id,translation:card.translation});
+  if(!current.busy) void savePairs(current);
+  const selector=`.tile[data-id="${id}"][data-value="${side}"], .tile[data-id="${first.id}"][data-value="${first.side}"]`;
+  const hit=first.id===id;
+  for(const node of app.querySelectorAll(selector)) {
+    node.setAttribute('aria-pressed','false');
+    if(hit) {
+      node.disabled=true;
+      node.classList.add('solved');
+      node.insertAdjacentHTML('afterbegin',svg('check',16));
+    } else {
+      node.classList.add('miss');
+      setTimeout(()=>node.classList.remove('miss'),300);
     }
-    const result = await pending;
-    runResult(current,result);
-    state.matched = result.matched;
-    state.streak = result.streak;
-    current.solved.add(id);
-
-    if (game===current && ((screen === 'home' && !round) || round?.mode === 'pairs')) {
-      showReward(result,true);
-      refreshPairs();
-      const won = current.solved.size === current.cards.length;
-      cue(result.newStudyDay ? 'goal' : won ? 'win' : 'right',won ? '.won-round' : `.tile[data-id="${id}"]`);
-    }
-  } catch (error) {
-    if (screen === 'home' || round?.mode === 'pairs') { render(); await load().catch(() => {}); }
-    throw error;
-  } finally {
-    current.busy = false;
   }
+  if(hit) {
+    current.solved.add(id);
+    app.querySelector('.pair-game header span').textContent=pairCount(current);
+    cue('right',selector);
+  } else cue('miss');
 }
 
 function browseStep(step) {
@@ -942,12 +993,13 @@ function panda(happy) {
     <g fill="#ffb091"><ellipse cx="24" cy="55" rx="6" ry="3"/><ellipse cx="76" cy="55" rx="6" ry="3"/></g></svg>`;
 }
 
-function showReward(result, hit) {
+function showReward(result, hit, display=true) {
   const r = result.reward;
   if (!r) return;
   Object.assign(state.progress, {level:r.level,xp:r.xp,combo:r.combo});
   const day = state.progress.days.at(-1);
   day.count = (day.count || 0)+1;
+  if(!display) return;
   const message = [
     result.newStudyDay && (state.streak.current>1?'Серия продлена!':'Огонёк зажжён!'),
     r.levelUp && 'Уровень '+r.level+'!',

@@ -245,3 +245,57 @@ test('Владелец примеряет цвета и состояния па�
   assert.ok(await p.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.deepEqual(writes,[]);
 });
+
+test('Пары реагируют до ответа сети, сохраняются по порядку и восстанавливаются после сбоя',async t=>{
+  const app=await createApp({local:true});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(()=>app.close());
+  const browser=await chromium.launch({channel:'chrome'});
+  t.after(()=>browser.close());
+  const p=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:360,height:580}});
+  const url='http://127.0.0.1:'+app.address().port;
+  await p.route('https://telegram.org/**',r=>r.abort());
+  for(const [term,translation] of [['one','один'],['two','два'],['three','три']])
+    await p.request.post(url+'/api/cards',{data:{term,translation}});
+  const steps=[];
+  const gate=Promise.withResolvers();
+  let fail=false;
+  await p.route('**/api/match',async r=>{
+    if(fail) return; // Hold the request until the app aborts it.
+    steps.push(r.request().postDataJSON().run.step);
+    await gate.promise;
+    await r.continue();
+  });
+  await p.goto(url);
+  const pick=async (a,b=a)=>{
+    await p.tap('.tile[data-value=term][data-id="'+a+'"]');
+    await p.tap('.tile[data-value=translation][data-id="'+b+'"]');
+  };
+  await pick(1,2);
+  await pick(1);
+  await pick(2);
+  await pick(3);
+  assert.equal(await p.locator('.tile.solved').count(),6);
+  assert.deepEqual(steps,[0]);
+  assert.match(await p.innerText('.pair-game header'),/Сохраняем/);
+  gate.resolve();
+  await p.waitForSelector('.won-round');
+  assert.deepEqual(steps,[0,1,2,3]);
+  assert.match(await p.innerText('.won-round'),/28 XP/);
+  await p.tap('[data-action=nav-practice]');
+  await p.tap('[data-action=review-pairs]');
+  await p.tap('[data-action=pair-next]');
+  fail=true;
+  await pick(1);
+  await pick(2);
+  assert.equal(await p.locator('.tile.solved').count(),4);
+  await p.getByText(/Не удалось подтвердить ответы/).waitFor({timeout:11000});
+  assert.equal(await p.locator('.tile:disabled').count(),0);
+  fail=false;
+  await pick(1);
+  await pick(2);
+  await pick(3);
+  await p.waitForSelector('.won-round');
+  assert.deepEqual(steps.slice(-3),[0,1,2]);
+});
